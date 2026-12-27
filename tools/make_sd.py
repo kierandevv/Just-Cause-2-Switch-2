@@ -123,7 +123,7 @@ def foreseen(known, shaders):
 
 
 def pipelines(to, game):
-    """known.bin of all in build/pipelines, and foreseen.bin, which is only used with JC2_FORESEEN = 1; the layout is that of save_file in gfx.cpp"""
+    """known.bin of all in build/pipelines, and foreseen.bin, which is used with JC2_FORESEEN = 1 (jc2.ini); the layout is that of save_file in gfx.cpp"""
     size, version, all_ = 704, 2, {}
     for p in sorted((ROOT / 'build/pipelines').glob('*.bin')):
         b = p.read_bytes()

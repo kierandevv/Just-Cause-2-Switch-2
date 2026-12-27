@@ -608,7 +608,7 @@ static void maker(bool saves, bool helps) {                     // a background 
 }
 static void start_pipelines() {
     std::vector<uint8_t> c = load_file(rt_user + "/vulkan_cache.bin", 0), d = load_file(rt_user + "/pipelines.bin", 1), more;
-    const char* foreseen = getenv("JC2_FORESEEN");              // a list of pipelines that no run has needed yet (make_sd.py). Off on the console: the first start with it there ended at once
+    const char* foreseen = getenv("JC2_FORESEEN");              // a list of pipelines that no run has needed yet (make_sd.py). jc2.ini turns it on
     for (const char* e : {(const char*)getenv("JC2_PIPELINES"), foreseen}) if (e) more = load_file(e, 1), d.insert(d.end(), more.begin(), more.end());      // the lists that came with the program, after the one that play has made here
     VkPipelineCacheCreateInfo i{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, 0, 0, c.size(), c.data()};
     if (vkCreatePipelineCache(dev, &i, 0, &vk_cache) != VK_SUCCESS) { i.initialDataSize = 0; VK(vkCreatePipelineCache(dev, &i, 0, &vk_cache)); }

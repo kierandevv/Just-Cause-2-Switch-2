@@ -64,7 +64,7 @@ itself and leaves them in the user folder as `hlsl_*.dxbc`, other systems need t
 Pipelines and the driver's cache are kept in the user folder, so only the first visit to a place prepares graphics programs.
 `pipelines.bin` is good for any GPU: `make_sd.py` merges those in `build/pipelines` to `known.bin` next to `jc2.nro` (`JC2_PIPELINES=<file>` on
 the PC). What play adds is kept in the user folder. `foreseen.bin` holds those that the shaders' names and inputs let it foresee; they are
-used only with `JC2_FORESEEN = 1` in `jc2.ini` (`JC2_FORESEEN=<file>` on the PC).
+used with `JC2_FORESEEN = 1` in `jc2.ini`, as it is by default (`JC2_FORESEEN=<file>` on the PC).
 For finding faults and costs: `JC2_MERGE=0` gives each clear its own pass, `JC2_EXACT=0` uses full barriers between passes, `JC2_ZCULL=0` creates
 depth images as before, and `JC2_PASSES=n` lists every nth frame pass by pass with the GPU's time.
 `D3DX10GetImageInfoFromMemory` gives the same answers as Microsoft's library; the game relies on 16-bit textures being called RGBA8.
@@ -107,11 +107,12 @@ the system. `LOG=1` shows its log, and single parts can be named.
 
 ## Not proven
 
-On a Switch 2 the game was played for three longer sessions, docked and handheld, with sound and saving working (27 December 2026). In the third, of
+On a Switch 2 the game was played for four sessions, docked and handheld, with sound and saving working (27 December 2026). In the third, of
 12 minutes, the buttons by letter, the motion sensor and the Joy-Con 2 mouse worked. Its log shows 60 frames per second on average in play in both
 modes, and 0.2 to 0.3% of the frames took longer than 25 ms; nearly half of those waited for a pipeline that was not in the list. Three builds before
 it ended while loading or in the menu, almost certainly because the motion sensor's code used the register that holds the game's memory. The foreseen
-pipelines, which cover the shaders of all 49 noticeable waits of that session, are off and have not run on the console since that was mended. A start
+pipelines cover the shaders of all 49 noticeable waits of that session. With them on, a fourth session of two minutes in handheld mode had no crash
+and no such wait; but the third had none in its first two minutes either, so that they help is still to be shown by a longer one. A start
 that fails leaves out the motion sensor, the mouse and the newer ways of drawing the next time, and then the saved graphics data too.
 On the PC the camera's exact turns were measured on foot, aiming, in freefall and under the parachute, not in vehicles or at mounted guns.
 Rumble, sleep and long sessions are not reported on. Ordinary scenes have a quarter to half as many draws. Missions beyond the first, gunfights, vehicles and
