@@ -947,7 +947,7 @@ static std::atomic<uint64_t> ready_to{0}, done_to{0}, heap_bytes{0}; static std:
 static std::mutex ring_mx; static std::condition_variable ring_cv, done_cv;                                              // only for sleeping
 static uint16_t obj_touch[S_OBJECTS], val_touch[V_VALUES];
 static uint64_t at;                                             // the worker's place
-static void done(uint64_t to) { done_to.store(to); if (waiters.load()) { std::lock_guard l(ring_mx); done_cv.notify_all(); } }
+static void done(uint64_t to) { os_shake(); done_to.store(to); if (waiters.load()) { std::lock_guard l(ring_mx); done_cv.notify_all(); } }
 static void run(uint64_t to) {                                  // carry out what has been written up to there
     auto t = Clock::now(); const uint64_t PTR = (1ull << 48) - 1; uint64_t told = at;
     while (at != to) {
@@ -981,8 +981,8 @@ static void worker() {
     for (;;) {
         uint64_t to = ready_to.load();
         for (int k = 0; k < 50 && to == at; k++) std::this_thread::yield(), to = ready_to.load();
-        if (to == at) { std::unique_lock l(ring_mx); asleep = true; ring_cv.wait(l, [&] { return ready_to.load() != at; }); asleep = false; to = ready_to.load(); }
-        rt_mark("drawing", (uint32_t)to); run(to); rt_mark("drawn", (uint32_t)to);
+        if (to == at) { std::unique_lock l(ring_mx); asleep = true; os_shake(); ring_cv.wait(l, [&] { return ready_to.load() != at; }); asleep = false; to = ready_to.load(); }
+        os_shake(); rt_mark("drawing", (uint32_t)to); run(to); rt_mark("drawn", (uint32_t)to);
     }
 }
 struct Hold {                                                   // one writer at a time; hardly ever contended, as the game draws from one thread at a time
@@ -992,7 +992,7 @@ struct Hold {                                                   // one writer at
 static void show() {                                            // hand over what has been written
     if (shown == sent) return;
     shown = sent; if (!threaded) return run(sent);
-    ready_to.store(sent); if (asleep.load()) { std::lock_guard l(ring_mx); ring_cv.notify_one(); }
+    os_shake(); ready_to.store(sent); os_shake(); if (asleep.load()) { std::lock_guard l(ring_mx); ring_cv.notify_one(); }
 }
 template <class F> static void wait_until(F ready) {
     for (int k = 0; k < 20; k++) { if (ready()) return; std::this_thread::yield(); }

@@ -22,12 +22,27 @@ def init(exe, out, fns, prefix):
     im, OUT, PRE = Image(exe, j['base'] if prefix else None), Path(out), prefix
     LO, HI = j['text']
     funcs = {int(k, 16) for k in j['functions']}
+    if not prefix:
+        no_lost_wake()
     tables = {int(k, 16): v[1] for k, v in j['tables'].items()}
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
     md.detail = True
     # thunks (jmp [import]) to setjmp, which has to be expanded where it is called
     SETJMP = {t for t in funcs if im.code[t - LO:t - LO + 2] == b'\xff\x25' and
               im.imports().get(struct.unpack_from('<I', im.code, t - LO + 2)[0], ('', ''))[1] == '_setjmp3'}
+
+
+def no_lost_wake():
+    """A mistake of the game itself. Its condition variable (0xa9e7a0: a count of those who wait, an event that wakes all of them) lets go of its lock
+    and only then clears the event, when the last one has woken. If another thread has just joined and been called in between, the call is lost and that
+    thread sleeps for ever. The two steps, 12 and 14 bytes that lie one after the other, change places: the event is cleared under the lock."""
+    at = 0xa9e7fb - LO
+    b = bytes(im.code[at:at + 26])
+    if zlib.crc32(b) != 0xe47e695:
+        return print('the condition variable is not where it is expected; left as it is')
+    unlock, clear = b[:12], b[12:]
+    rel = struct.unpack_from('<i', unlock, 5)[0] - len(clear)                      # the call within the moved part
+    im.code = im.code[:at] + clear + unlock[:5] + struct.pack('<i', rel) + unlock[9:] + im.code[at + 26:]
 
 
 def jumps(i):
@@ -142,7 +157,7 @@ def body(entry, stats):
             calls.add(t)
             return '{ %sf_%08x(c); return; }' % (save(diff[a] | chg.get(a, 0) | entry_flags(t) << 25), t)
         return '{ %sjc2_dispatch(c, 0x%xu); return; }' % (save(diff[a] | chg.get(a, 0)), t)
-    ends, reads = waits(ins, succ)
+    ends, reads = waits(ins, succ, frame)
     L, addrs = [], sorted(ins)
     if addrs[0] != entry:
         labels.add(entry)
@@ -201,9 +216,9 @@ def body(entry, stats):
     return '\n'.join(src), calls, len(ins)
 
 
-def waits(ins, succ):
+def waits(ins, succ, frame):
     """Loops that wait for another thread: they read memory, write none but with locked instructions, call nothing, and look at the same place each time.
-    Returns the jumps back and the instructions that read."""
+    frame: ebp points into the stack, which other threads do not write. Returns the jumps back and the instructions that read."""
     pred, ends, reads = collections.defaultdict(list), set(), set()
     for a in ins:
         for t in succ[a]:
@@ -218,8 +233,15 @@ def waits(ins, succ):
                 if x not in loop:
                     loop.add(x)
                     todo += pred[x]
-            if todo:
+            round_, more = {t}, [t]                    # of these only what the jump's target leads to: a jump back need not close a loop
+            while more:
+                for x in succ[more.pop()]:
+                    if x in loop and x not in round_:
+                        round_.add(x)
+                        more.append(x)
+            if todo or a not in round_:
                 continue
+            loop = round_
             at, changed, look, ok = set(), set(), set(), True
             for x in loop:
                 i = ins[x]
@@ -227,13 +249,17 @@ def waits(ins, succ):
                 locked = i.prefix[0] == 0xf0 or base_mnem(i) == 'xchg'
                 for o in i.operands:
                     if o.type == X.X86_OP_MEM and base_mnem(i) != 'lea':
-                        ok &= locked or not o.access & 2
+                        ok &= locked or not (o.access & 2 or base_mnem(i).startswith(('fst', 'fist')))      # capstone does not tell that these write
                         look.add(x)
                         at |= {i.reg_name(q) for q in (o.mem.base, o.mem.index) if q}
                 changed |= {i.reg_name(q) for q in i.regs_access()[1]}
-            if ok and look and not at & changed and 'esp' not in at and 'ebp' not in at:
+            if ok and look and not at & changed and 'esp' not in at and not (frame and 'ebp' in at):
                 ends.add((a, t))
                 reads |= look
+    flag = {(o.size, i.op_str[i.op_str.index('['):].split(']')[0]) for i in map(ins.get, reads) for o in i.operands if o.type == X.X86_OP_MEM}
+    for a, i in ins.items():                           # who finds the flag set already, before the loop, must see what came before it too
+        if any(o.type == X.X86_OP_MEM and o.access & 1 and (o.size, i.op_str[i.op_str.index('['):].split(']')[0]) in flag for o in i.operands):
+            reads.add(a)
     return ends, reads
 
 
