@@ -32,7 +32,7 @@ static std::map<std::string, Fn>& imports() { static std::map<std::string, Fn> m
 static struct { std::string first; Fn second; } host[4096]; static std::atomic<uint32_t> host_n;      // what each fake import address stands for. Never moves: other threads read it while it grows
 std::string rt_game, rt_user;
 thread_local Thread* self;
-static uint32_t heap_top = HEAP_LO;
+uint32_t heap_top = HEAP_LO;
 static bool trace;
 
 void jc2_register(const uint32_t* a, const Fn* f, uint32_t n) { if (!fn_at) fn_at = (int32_t*)os_zeroed(0x1000000 * 4); for (uint32_t k = 0; k < n; k++) fn_at[a[k]] = (int32_t)((char*)f[k] - (char*)jc2_dispatch); }
