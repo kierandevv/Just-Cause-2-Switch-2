@@ -2,6 +2,7 @@
 #include "rt.h"
 #include "d3d10.h"
 #include "plat.h"
+#include "dock.h"
 #include <algorithm>
 #include <chrono>
 #include <deque>
@@ -30,7 +31,7 @@ bool win_create(const char* title, uint32_t w, uint32_t h) {
 }
 static const struct { const char* name; uint16_t bit; } PAD[] = {{"up", 1}, {"down", 2}, {"left", 4}, {"right", 8}, {"start", 16}, {"back", 32}, {"ls", 64}, {"rs", 128}, {"lb", 256}, {"rb", 512}, {"a", 0x1000}, {"b", 0x2000}, {"x", 0x4000}, {"y", 0x8000}};
 static std::string shot_name; void look_start(); void look_tell();
-// Test runs are driven through a file, JC2_CMD, that is read as it grows: "key return 100", "pad a 100", "stick l 1 0 500", "trigger r 1 500" (times in ms), "mouse 10 0", "shot name", "size 1920 1080", "look 10 -5" (degrees right and up), "view" (logs the camera's angles), "quit"
+// Test runs are driven through a file, JC2_CMD, that is read as it grows: "key return 100", "pad a 100", "stick l 1 0 500", "trigger r 1 500" (times in ms), "mouse 10 0", "shot name", "size 1920 1080", "look 10 -5" (degrees right and up), "view" (logs the camera's angles), "dock 1" (as if the console were docked, 0: undocked), "options" (logs the graphics options), "quit"
 static void commands() {
     static FILE* f = getenv("JC2_CMD") ? fopen(getenv("JC2_CMD"), "r") : nullptr; static std::vector<std::pair<uint64_t, std::string>> ends; if (!f) return;
     auto set = [](const std::string& a, const std::string& b, float x, float y, bool on) {
@@ -47,7 +48,7 @@ static void commands() {
     while (fgets(line, sizeof line, f)) {
         char a[32] = "", b[64] = ""; float x = 100, y = 0, ms = 0; int n = sscanf(line, "%31s %63s %f %f %f", a, b, &x, &y, &ms); std::string c = a; if (n < 1) continue;
         rt_log("command: %.*s", (int)strcspn(line, "\r\n"), line);
-        if (c == "quit") q.push_back({0x10, 0, 0}); else if (c == "shot") shot_name = b; else if (c == "size") q.push_back({5, 0, (uint32_t)atoi(b) | (uint32_t)x << 16}); else if (c == "mouse") move(atoi(b), (int)x, 0); else if (c == "look") win_look(atof(b), n > 2 ? x : 0); else if (c == "view") look_tell();
+        if (c == "quit") q.push_back({0x10, 0, 0}); else if (c == "shot") shot_name = b; else if (c == "size") q.push_back({5, 0, (uint32_t)atoi(b) | (uint32_t)x << 16}); else if (c == "mouse") move(atoi(b), (int)x, 0); else if (c == "look") win_look(atof(b), n > 2 ? x : 0); else if (c == "view") look_tell(); else if (c == "dock") rt_docked(atoi(b)); else if (c == "options") dock_tell();
         else { set(c, b, x, y, true); ends.push_back({t + (uint64_t)(c == "stick" ? ms : c == "trigger" ? y : x), c + " " + b}); }
     }
 }
@@ -67,7 +68,7 @@ F(CreateWindowExA) {
 }
 F(PostMessageA) { win_message(ARG(1), ARG(2), ARG(3)); RET(4, 1); }
 F(SendMessageA) { uint32_t r = wndproc ? rt_call(s, wndproc, {HWND_, ARG(1), ARG(2), ARG(3)}) : 0; RET(4, r); }
-F(PeekMessageA) { WinMsg o; if (!win_poll(o, ARG(4) & 1)) RET(5, 0); uint32_t p = ARG(0), v[7] = {HWND_, o.msg, o.w, o.l, 0, 0, 0}; memcpy(G(p), v, 28); RET(5, 1); }
+F(PeekMessageA) { WinMsg o; if (!win_poll(o, ARG(4) & 1)) { dock_step(s); RET(5, 0); } uint32_t p = ARG(0), v[7] = {HWND_, o.msg, o.w, o.l, 0, 0, 0}; memcpy(G(p), v, 28); RET(5, 1); }
 F(DispatchMessageA) { uint32_t p = ARG(0), r = wndproc ? rt_call(s, wndproc, {ld<uint32_t>(p), ld<uint32_t>(p + 4), ld<uint32_t>(p + 8), ld<uint32_t>(p + 12)}) : 0; RET(1, r); }
 
 // ---- DirectInput: a system keyboard and mouse; no joysticks (pads go through XInput) ----

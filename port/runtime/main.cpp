@@ -387,6 +387,7 @@ static int game() {
 
 #include "plat.h"
 #include "window.h"
+#include "dock.h"
 #ifdef _WIN32
 static void setenv(const char* k, const char* v, int) { _putenv_s(k, v); }
 #endif
@@ -396,7 +397,7 @@ static void setenv(const char* k, const char* v, int) { _putenv_s(k, v); }
 // limit to go down, 20 or more under it to go up), at the same size on average.
 static std::string options[2];                                // of the game: handheld, docked
 static const int STEPS = 6;
-struct Adapt { bool on = false; int mode = 0, step[2] = {}, frames = 0, slow = 0, fast = 0, need = 5, since_up = 1000; double sum = 0, part = 0, scale = 1; std::mutex m; };
+struct Adapt { bool on = false; int mode = 0, step[2] = {}, frames = 0, slow = 0, fast = 0, need = 5, since_up = 1000; double sum = 0, part = 0, scale = 1; std::mutex m; std::atomic<bool> waits{false}; };
 static Adapt& ad = *new Adapt;
 static int option(const std::string& a, const char* k) { size_t p = a.find(k); return p == std::string::npos ? 0 : atoi(a.c_str() + p + strlen(k)); }
 static bool size_at(int mode, int step, int& w, int& h) {     // false: there is no such step
@@ -407,7 +408,8 @@ static bool size_at(int mode, int step, int& w, int& h) {     // false: there is
 static std::string sizes() { std::string r; for (int m = 0; m < 2; m++) for (int k = 0; k <= STEPS; k++) { int w, h; size_at(m, k, w, h); r += std::to_string(h) + "_"; } return r; }      // steps kept under other settings do not count
 static void take_size(const char* why) {                      // the game is told that its window has another size
     int w, h; if (!size_at(ad.mode, ad.step[ad.mode], w, h)) return;
-    rt_log("%s: drawing at %dx%d", why, w, h); win_message(5, 0, w | h << 16); ad.frames = -30; ad.sum = ad.part = 0; ad.slow = ad.fast = 0;
+    if (!ad.waits) rt_log("%s: drawing at %dx%d", why, w, h), win_message(5, 0, w | h << 16);      // otherwise the size goes with the options
+    ad.frames = -30; ad.sum = ad.part = 0; ad.slow = ad.fast = 0;
     if (ad.on) if (FILE* f = fopen((rt_user + "/size.txt").c_str(), "w")) { fprintf(f, "%d %d %s\n", ad.step[0], ad.step[1], sizes().c_str()); fclose(f); }
 }
 void rt_gpu_time(double ms) {                                 // from the renderer, for each frame of play
@@ -428,8 +430,13 @@ void rt_gpu_time(double ms) {                                 // from the render
     ad.fast = st && size_at(ad.mode, st - 1, w2, h2) && at_size() < 13.9 ? ad.fast + 1 : std::max(0, ad.fast - 1);
     if (ad.fast >= ad.need) { st--; ad.since_up = 0; take_size(b); }
 }
-// Docked or undocked while playing. The options that are not the size need a restart.
-void rt_docked(bool on) { std::lock_guard l(ad.m); ad.mode = on; rt_log("now %s", on ? "docked" : "handheld"); take_size("new screen"); }
+// Docked or undocked while playing: the game's thread takes the options and the size when it is between two frames (dock.cpp). Only the last of quick changes counts
+void rt_docked(bool on) { std::lock_guard l(ad.m); ad.mode = on; rt_log("now %s", on ? "docked" : "handheld"); if (!options[on].empty()) ad.waits = true; take_size("new screen"); }
+bool dock_waits() { return ad.waits; }
+std::string dock_take(int& w, int& h) { std::lock_guard l(ad.m); ad.waits = false; ad.frames = -30; if (!size_at(ad.mode, ad.step[ad.mode], w, h)) w = h = 0; return options[ad.mode]; }
+std::string dock_options(int mode) { return options[mode]; }
+int dock_samples(int mode) { return option(options[mode], "/msaa="); }
+std::string dock_now() { std::lock_guard l(ad.m); return options[ad.mode]; }
 static void start_options() {                                 // JC2_ARGS for the mode the console is in, at the size it held last time
     if (const char* e = getenv("JC2_ADAPT")) ad.on = atoi(e);
     if (const char* e = getenv("JC2_GPUSCALE")) ad.scale = atof(e);      // for testing: as if the GPU were so many times slower
@@ -477,7 +484,7 @@ int main(int argc, char** argv) {
     os_init();
     if (argc < 3) return fprintf(stderr, "usage: jc2 <game folder> <user folder> [-trace]\n"), 2;
     rt_game = argv[1]; rt_user = argv[2]; trace = argc > 3 && !strcmp(argv[3], "-trace");
-    if (const char* e = getenv("JC2_ARGS"); e && getenv("JC2_ADAPT")) options[0] = options[1] = e, start_options();
+    if (const char *e = getenv("JC2_ARGS"), *d = getenv("JC2_ARGS_DOCKED"); e && (d || getenv("JC2_ADAPT"))) options[0] = e, options[1] = d ? d : e, ad.mode = plat_docked(), start_options();      // JC2_ARGS_DOCKED: for testing, see "dock" in window.cpp
 #ifdef __aarch64__
     rt_thread([] { os_exit(game()); }); for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));       // the main thread's stack is small
 #else
