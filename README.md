@@ -62,8 +62,9 @@ In a `JC2_CMD` file, `look 10 -5` turns the view (degrees right and up) and `vie
 compiled shaders to SPIR-V while it runs. The game compiles five small shaders from source, depending on `/msaa`; Windows does that
 itself and leaves them in the user folder as `hlsl_*.dxbc`, other systems need these files (`make_sd.py` collects them).
 Pipelines and the driver's cache are kept in the user folder, so only the first visit to a place prepares graphics programs.
-`pipelines.bin` is good for any GPU: `make_sd.py` merges those in `build/pipelines`, adds those that the shaders' names and inputs let it
-foresee, and puts the list next to `jc2.nro` (`JC2_PIPELINES=<file>` on the PC). What play adds is kept in the user folder.
+`pipelines.bin` is good for any GPU: `make_sd.py` merges those in `build/pipelines` to `known.bin` next to `jc2.nro` (`JC2_PIPELINES=<file>` on
+the PC). What play adds is kept in the user folder. `foreseen.bin` holds those that the shaders' names and inputs let it foresee; they are
+used only with `JC2_FORESEEN = 1` in `jc2.ini` (`JC2_FORESEEN=<file>` on the PC).
 For finding faults and costs: `JC2_MERGE=0` gives each clear its own pass, `JC2_EXACT=0` uses full barriers between passes, `JC2_ZCULL=0` creates
 depth images as before, and `JC2_PASSES=n` lists every nth frame pass by pass with the GPU's time.
 `D3DX10GetImageInfoFromMemory` gives the same answers as Microsoft's library; the game relies on 16-bit textures being called RGBA8.
@@ -108,7 +109,8 @@ the system. `LOG=1` shows its log, and single parts can be named.
 
 On a Switch 2 the game was played for two longer sessions, docked and handheld, with sound and saving working (27 December 2026). The log of the
 second shows 60 frames per second handheld and 59 docked on average, 51 and 49 in the slowest 300 frames. Changed since and not yet confirmed on the
-console: the buttons by letter, the motion sensor, the Joy-Con 2 mouse, the cheaper passes and barriers in `gfx.cpp`, the foreseen pipelines and the
+console (the first build with all of it ended at its first picture; the foreseen pipelines, with their further threads, are off since, and a start that
+fails leaves out the motion sensor and mouse the next time, then the newer ways of drawing too): the buttons by letter, the motion sensor, the Joy-Con 2 mouse, the cheaper passes and barriers in `gfx.cpp`, the foreseen pipelines and the
 quicker change of size. On the PC the camera's exact turns were measured on foot, aiming, in freefall and under the parachute, not in vehicles or at mounted guns.
 Rumble, sleep and long sessions are not reported on. Ordinary scenes have a quarter to half as many draws. Missions beyond the first, gunfights, vehicles and
 the DLC items in play are untested as well.

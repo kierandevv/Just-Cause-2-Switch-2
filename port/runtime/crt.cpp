@@ -191,7 +191,8 @@ F(c_initterm) { for (uint32_t a = ARG(0), e = ARG(1); a < e; a += 4) if (uint32_
 F(c_initterm_e) { for (uint32_t a = ARG(0), e = ARG(1); a < e; a += 4) if (uint32_t f = ld<uint32_t>(a)) if (uint32_t r = rt_call(s, f, {})) CRET(r); CRET(0); }
 F(c_getmainargs) { static uint32_t v = g_alloc(8), e = word(0); sto<uint32_t>(v, g_str("C:\\JC2\\JustCause2.exe")); sto<uint32_t>(v + 4, 0); sto<uint32_t>(ARG(0), 1); sto<uint32_t>(ARG(1), v); sto<uint32_t>(ARG(2), e); CRET(0); }
 F(c_onexit) { CRET(ARG(0)); }
-F(c_exit) { rt_log("exit(%d) called from %08x", (int)ARG(0), ld<uint32_t>(s.esp)); fflush(0); os_exit((int)ARG(0)); }
+void rt_left(int code);
+F(c_exit) { rt_log("exit(%d) called from %08x", (int)ARG(0), ld<uint32_t>(s.esp)); rt_left((int)ARG(0)); fflush(0); os_exit((int)ARG(0)); }
 F(c_errno) { CRET(self->errno_ptr); } F(c_controlfp) { if (ARG(0)) sto<uint32_t>(ARG(0), 0x9001f); CRET(0); }
 F(c_getenv) { CRET(0); } F(c_setlocale) { static uint32_t p = g_str("C"); CRET(p); }
 F(c_strerror) { static uint32_t p = g_alloc(256); snprintf(cs(p), 256, "%s", strerror(ARG(0))); CRET(p); }

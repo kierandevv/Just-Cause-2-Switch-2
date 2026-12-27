@@ -73,7 +73,12 @@ static void window_size(uint32_t w, uint32_t h) { PFN_vkGetInstanceProcAddr g; s
 VK_GLOBAL(X) VK_INSTANCE(X) VK_DEVICE(X)
 #undef X
 #define VK(call) do { VkResult r_ = call; if (r_ < 0) fail(#call, r_); } while (0)
-static bool steps_on() { static const bool on = getenv("JC2_STEPS") && atoi(getenv("JC2_STEPS")); return on; }      // read at first use: on the console main() sets it
+#ifdef __SWITCH2__
+static std::atomic<int> starting{1};                            // until the third frame each step is told in any case: the console ends a program that faults without a word
+#else
+static std::atomic<int> starting{0};
+#endif
+static bool steps_on() { static const bool on = getenv("JC2_STEPS") && atoi(getenv("JC2_STEPS")); return on || starting; }      // read at first use: on the console main() sets it
 static bool left_out(const char* what) { return getenv(what) != nullptr; }
      // for finding faults: a line before and after each step with graphics memory
 #define STEP(...) do { if (steps_on()) rt_log(__VA_ARGS__); } while (0)
@@ -183,6 +188,7 @@ static void new_commands(VkCommandPool& pool, VkCommandBuffer& c) {
 }
 static Uploads& uploads() { if (!up) { if (up_free.empty()) up = new Uploads{}, new_commands(up->pool, up->cb); else up = up_free.back(), up_free.pop_back(); begin(up->pool, up->cb); } return *up; }       // under up_mx
 static void open_frame() {
+    if (frame_no > 3) starting = 0;
     fr = &frames[frame_no % 2];
     if (fr->used) VK(vkWaitForFences(dev, 1, &fr->fence, 1, ~0ull));
     if (fr->up) STEP("contents arrived");
@@ -602,14 +608,15 @@ static void maker(bool saves, bool helps) {                     // a background 
 }
 static void start_pipelines() {
     std::vector<uint8_t> c = load_file(rt_user + "/vulkan_cache.bin", 0), d = load_file(rt_user + "/pipelines.bin", 1), more;
-    if (const char* e = getenv("JC2_PIPELINES")) more = load_file(e, 1), d.insert(d.end(), more.begin(), more.end());      // the list that came with the program, after the one that play has made here
+    const char* foreseen = getenv("JC2_FORESEEN");              // a list of pipelines that no run has needed yet (make_sd.py). Off on the console: the first start with it there ended at once
+    for (const char* e : {(const char*)getenv("JC2_PIPELINES"), foreseen}) if (e) more = load_file(e, 1), d.insert(d.end(), more.begin(), more.end());      // the lists that came with the program, after the one that play has made here
     VkPipelineCacheCreateInfo i{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, 0, 0, c.size(), c.data()};
     if (vkCreatePipelineCache(dev, &i, 0, &vk_cache) != VK_SUCCESS) { i.initialDataSize = 0; VK(vkCreatePipelineCache(dev, &i, 0, &vk_cache)); }
     std::lock_guard l(pipe_mx);
     for (size_t k = 0; k + sizeof(PipeDesc) <= d.size(); k += sizeof(PipeDesc)) { Pipe* p = new Pipe; p->order = k / sizeof(PipeDesc) + 1; memcpy(&p->d, &d[k], sizeof(PipeDesc)); if (!pipes.try_emplace(std::string((char*)&d[k], sizeof(PipeDesc)), p).second) { delete p; continue; } waiting.insert({p->d.vs, p}); if (p->d.ps) waiting.insert({p->d.ps, p}); }
     rt_log("gfx: %u pipelines known, %u KB of driver cache", (uint32_t)pipes.size(), (uint32_t)(c.size() >> 10));
     // the validation layer (1.4, MSYS2) corrupts the heap now and then when several threads make pipelines at once
-    const uint32_t n = getenv("JC2_VALIDATE") ? 1 : getenv("JC2_NOMAKERS") ? 0 : std::clamp(os_cores() / 4, 1, 4), all = n && !getenv("JC2_VALIDATE") ? std::max<uint32_t>(n, std::clamp(os_cores() / 2, 1, 4)) : n;
+    const uint32_t n = getenv("JC2_VALIDATE") ? 1 : getenv("JC2_NOMAKERS") ? 0 : std::clamp(os_cores() / 4, 1, 4), all = n && foreseen && !getenv("JC2_VALIDATE") ? std::max<uint32_t>(n, std::clamp(os_cores() / 2, 1, 4)) : n;
     for (uint32_t k = 0; k < all; k++) os_thread([k, n] { maker(k == 0, k >= n); }, STACK);
 }
 
@@ -763,6 +770,7 @@ static void make_picture() {
     rt_log("output: %ux%u, no screen; the game renders at %ux%u", out_width, out_height, rt_width, rt_height);
 }
 static void make_chain() {
+    STEP("making the pictures for the screen");
     VkSurfaceCapabilitiesKHR c; VK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surface, &c)); vkDeviceWaitIdle(dev);
     chain_size = c.currentExtent; if (chain_size.width == ~0u) { PFN_vkGetInstanceProcAddr g_; std::vector<const char*> e; uint32_t w = 0, h = 0; gfx_surface(nullptr, g_, e, nullptr, w, h); chain_size = {w ? w : out_width, h ? h : out_height}; }
     if (!chain_size.width || !chain_size.height) return;
@@ -883,7 +891,7 @@ static struct Pace {
 static void do_present(D3dObj* bb, uint32_t interval) {
     rt_alive(); rt_first_picture();
     if (!g(bb)) return;
-    pace.frame();
+    STEP("frame %u: %u clears waiting", (uint32_t)frame_no, (uint32_t)clears.size()); pace.frame();
     static uint32_t no; static uint32_t shot = getenv("JC2_SHOT") ? atoi(getenv("JC2_SHOT")) : 0; static bool shot_out = getenv("JC2_SHOTOUT"); static auto t0 = Clock::now(); no++;       // JC2_SHOT=n: save every nth frame as frame_<number>.bmp; JC2_SHOTOUT=1: screenshots of the scaled output
     static uint64_t all_draws; all_draws += draws;
     if (no % 300 == 0) {
@@ -908,7 +916,7 @@ static void do_present(D3dObj* bb, uint32_t interval) {
     for (int n = 0; n < 2 && r == VK_ERROR_OUT_OF_DATE_KHR; n++) { if (n) make_chain(); if (chain && chain_size.width && chain_size.height) r = vkAcquireNextImageKHR(dev, chain, ~0ull, fr->ready, 0, &i); }                // resized: make it anew and go on
     if (r < 0 && r != VK_ERROR_OUT_OF_DATE_KHR) fail("acquire", r);
     waited += ms_since(t); if (r == VK_ERROR_OUT_OF_DATE_KHR) { submit(nullptr, nullptr); open_frame(); return; }          // minimised: nothing to show it on
-    note("to the screen"); bool stale = r == VK_SUBOPTIMAL_KHR; between();
+    STEP("to the screen"); note("to the screen"); bool stale = r == VK_SUBOPTIMAL_KHR; between();
     auto turn = [&](VkImageLayout a, VkImageLayout b) { VkImageMemoryBarrier x{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, a, b, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, chain_img[i], {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}}; vkCmdPipelineBarrier(cmd(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, &x); };
     VkExtent2D from{bb->d(0), bb->d(1)}; VkImageLayout l = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     if (from.width == chain_size.width && from.height == chain_size.height && g(bb)->samples == 1) {

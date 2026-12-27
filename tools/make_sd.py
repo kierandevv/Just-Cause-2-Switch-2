@@ -123,7 +123,7 @@ def foreseen(known, shaders):
 
 
 def pipelines(to, game):
-    """one pipelines.bin of all in build/pipelines, and after them those foreseen; the layout is that of save_file in gfx.cpp"""
+    """known.bin of all in build/pipelines, and foreseen.bin, which is only used with JC2_FORESEEN = 1; the layout is that of save_file in gfx.cpp"""
     size, version, all_ = 704, 2, {}
     for p in sorted((ROOT / 'build/pipelines').glob('*.bin')):
         b = p.read_bytes()
@@ -135,13 +135,11 @@ def pipelines(to, game):
             d = plain(bytearray(b[k:k + size]))
             if d:
                 all_[d] = 1
-    n = len(all_)
-    if all_:
-        all_ = list(all_) + foreseen(all_, bundle(game / FILES[4]))
-        d = b''.join(all_)
-        to.parent.mkdir(parents=True, exist_ok=True)
-        to.write_bytes(struct.pack('<3Q', digest(struct.pack('<4I', 0x3243504a, version * 16 + 1, 1, size)), len(d), digest(d)) + d)
-    return '%d pipelines known in advance and %d foreseen' % (n, len(all_) - n)
+    more = foreseen(all_, bundle(game / FILES[4])) if all_ else []
+    for name, list_ in ('known.bin', all_), ('foreseen.bin', more):
+        d = b''.join(list_)
+        (to / name).write_bytes(struct.pack('<3Q', digest(struct.pack('<4I', 0x3243504a, version * 16 + 1, 1, size)), len(d), digest(d)) + d)
+    return '%d pipelines known in advance and %d foreseen' % (len(all_), len(more))
 
 
 def icon(exe):
@@ -197,7 +195,8 @@ def main():
     for p in hlsl.values():
         copy(p, out / 'user' / p.name)
     (out / 'user/pipelines.bin').unlink(missing_ok=True)                        # where the list used to be: user/ is the player's, and theirs is kept
-    print(pipelines(out / 'pipelines.bin', game))
+    (out / 'pipelines.bin').unlink(missing_ok=True)
+    print(pipelines(out, game))
     try:
         (out / 'jc2.nro').write_bytes(with_icon(nro.read_bytes(), icon(game / FILES[0])))
     except ImportError:

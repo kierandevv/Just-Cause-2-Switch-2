@@ -169,9 +169,12 @@ struct Setup {
     float gx = number("JC2_GYRO_YAW", 1.5f), gy = number("JC2_GYRO_PITCH", 1.5f), mx = number("JC2_MOUSE_YAW", .06f), my = number("JC2_MOUSE_PITCH", .06f);
 };
 static const Setup& setup() { static const Setup s; return s; }
+static uint64_t first_ms() { static const uint64_t t = plat_ms(); return t; }
 static void say(const char* f, ...) {                           // for the log: what happens to the input, at most 80 lines
-    static int left = 80; if (left <= 0) return; left--; va_list a; va_start(a, f); char b[1200]; vsnprintf(b, sizeof b, f, a); va_end(a); fprintf(stderr, "input: %s\n", b);
+    static int left = 100; const uint64_t first = first_ms(); if (left <= 0) return; left--; va_list a; va_start(a, f); char b[1200]; vsnprintf(b, sizeof b, f, a); va_end(a); fprintf(stderr, "input: %s\n", b); if (plat_ms() - first < 20000) fflush(stderr), fsync(fileno(stderr));      // while it starts each line is on the card at once
 }
+// For finding what ends a start: the first times each step is told before it is taken
+static int early = 3; static void step(const char* what) { if (early > 0) say("next: %s", what); }
 struct V3 { float x, y, z; };
 static V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 static V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -291,13 +294,15 @@ static bool mouse_start() {
 // Turns the camera, and adds the shoulder buttons of a Joy-Con that is used as a mouse to b
 static void turn(uint64_t t, u64& b) {
     const Setup& o = setup(); const bool want_mouse = o.mouse != 2, want_gyro = o.gyro != 2; if (!want_mouse && !want_gyro) return;
-    static bool first = true, have_mouse; if (first) { first = false; have_mouse = want_mouse && mouse_start(); if (want_gyro) hidInitializeTouchScreen(); }
+    static bool first = true, have_mouse; if (first) { first = false; step("mouse"); have_mouse = want_mouse && mouse_start(); step("touch screen"); if (want_gyro) hidInitializeTouchScreen(); }
+    step("motion sensor");
     const u32 st = hidGetNpadStyleSet(HidNpadIdType_No1); const bool pair = st & HidNpadStyleTag_NpadJoyDual; Sensor* s = nullptr;
     if (pair) { sensors[1].poll(t); sensors[2].poll(t); s = &sensors[sensors[2].live(t) || !sensors[1].live(t) ? 2 : 1]; }
     else if (st & HidNpadStyleTag_NpadFullKey) (s = &sensors[3])->poll(t);
     else if (padIsHandheld(&ps)) (s = &sensors[0])->poll(t);
     float yaw = 0, pitch = 0; bool mousing = false;
     if (have_mouse) {
+        step("mouse samples");
         HidNmouseHandle h[2]; s32 n = 0; if (R_FAILED(hidGetNmouseHandles(h, 2, HidNpadIdType_No1, &n))) n = 0; bool found[2] = {};
         for (int k = 0; k < n && k < 2; k++) { u32 ty = 0; if (R_FAILED(hidGetNmouseTypeSet(h[k], &ty)) || !(ty & (HidNmouseType_JoyLeft | HidNmouseType_JoyRight))) continue; int side = !(ty & HidNmouseType_JoyLeft); if (o.hand && o.hand != side + 1) continue;
             Mouse& m = mice[side]; found[side] = true; if (!m.there || m.h.handle != h[k].handle) { m.there = true; m.known = false; m.h = h[k]; say("mouse sensor of the %s: type %x, handle %llx", m.name, ty, (unsigned long long)h[k].handle); } }
@@ -310,10 +315,11 @@ static void turn(uint64_t t, u64& b) {
     static bool mouse_was; if (mousing != mouse_was) { static int tells = 10; mouse_was = mousing; if (tells-- > 0) say(mousing ? "the Joy-Con is a mouse now" : "the Joy-Con is no mouse any more"); }
     int play = -1;
     if (s && !mousing && want_gyro && (s->yaw || s->pitch)) {
-        HidTouchScreenState touch; const bool pause = b & (HidNpadButton_AnySL | HidNpadButton_AnySR) || (padIsHandheld(&ps) && hidGetTouchScreenStates(&touch, 1) && touch.count > 0);
+        step("touches"); HidTouchScreenState touch; const bool pause = b & (HidNpadButton_AnySL | HidNpadButton_AnySR) || (padIsHandheld(&ps) && hidGetTouchScreenStates(&touch, 1) && touch.count > 0);
         if (!pause) { play = win_play(); if (play == PLAY_AIM || (play == PLAY_FREE && !o.gyro)) yaw += s->yaw * o.gx, pitch += s->pitch * o.gy; }
     }
     if ((yaw || pitch) && (play < 0 ? win_play() : play) != PLAY_NO) win_look(yaw, pitch);
+    step("done"); if (early) early--;
 }
 
 // ---- controllers: Joy-Con pair, handheld or Pro Controller ----
