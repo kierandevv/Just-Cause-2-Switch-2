@@ -30,7 +30,7 @@ bool win_create(const char* title, uint32_t w, uint32_t h) {
     return true;
 }
 static const struct { const char* name; uint16_t bit; } PAD[] = {{"up", 1}, {"down", 2}, {"left", 4}, {"right", 8}, {"start", 16}, {"back", 32}, {"ls", 64}, {"rs", 128}, {"lb", 256}, {"rb", 512}, {"a", 0x1000}, {"b", 0x2000}, {"x", 0x4000}, {"y", 0x8000}};
-static std::string shot_name; void look_start(); void look_tell();
+static std::string shot_name; void look_start(); void parachute_start(); void look_tell(); bool test_line(const char* line); void test_run();
 // Test runs are driven through a file, JC2_CMD, that is read as it grows: "key return 100", "pad a 100", "stick l 1 0 500", "trigger r 1 500" (times in ms), "mouse 10 0", "shot name", "size 1920 1080", "look 10 -5" (degrees right and up), "view" (logs the camera's angles), "dock 1" (as if the console were docked, 0: undocked), "options" (logs the graphics options), "quit"
 static void commands() {
     static FILE* f = getenv("JC2_CMD") ? fopen(getenv("JC2_CMD"), "r") : nullptr; static std::vector<std::pair<uint64_t, std::string>> ends; if (!f) return;
@@ -48,12 +48,12 @@ static void commands() {
     while (fgets(line, sizeof line, f)) {
         char a[32] = "", b[64] = ""; float x = 100, y = 0, ms = 0; int n = sscanf(line, "%31s %63s %f %f %f", a, b, &x, &y, &ms); std::string c = a; if (n < 1) continue;
         rt_log("command: %.*s", (int)strcspn(line, "\r\n"), line);
-        if (c == "quit") q.push_back({0x10, 0, 0}); else if (c == "shot") shot_name = b; else if (c == "size") q.push_back({5, 0, (uint32_t)atoi(b) | (uint32_t)x << 16}); else if (c == "mouse") move(atoi(b), (int)x, 0); else if (c == "look") win_look(atof(b), n > 2 ? x : 0); else if (c == "view") look_tell(); else if (c == "dock") rt_docked(atoi(b)); else if (c == "options") dock_tell();
+        if (test_line(line)) ; else if (c == "quit") q.push_back({0x10, 0, 0}); else if (c == "shot") shot_name = b; else if (c == "size") q.push_back({5, 0, (uint32_t)atoi(b) | (uint32_t)x << 16}); else if (c == "mouse") move(atoi(b), (int)x, 0); else if (c == "look") win_look(atof(b), n > 2 ? x : 0); else if (c == "view") look_tell(); else if (c == "dock") rt_docked(atoi(b)); else if (c == "options") dock_tell();
         else { set(c, b, x, y, true); ends.push_back({t + (uint64_t)(c == "stick" ? ms : c == "trigger" ? y : x), c + " " + b}); }
     }
 }
 std::string win_shot() { std::lock_guard l(m); return std::exchange(shot_name, {}); }
-static void pump() { commands(); plat_pump(); }
+static void pump() { commands(); test_run(); plat_pump(); }
 bool win_poll(WinMsg& o, bool remove) { pump(); std::lock_guard l(m); if (q.empty()) return false; o = q.front(); if (remove) q.pop_front(); return true; }
 void win_keys(uint8_t key[256]) { std::lock_guard l(m); memcpy(key, in.key, 256); }
 void win_mouse(InputState& s) { std::lock_guard l(m); s = in; in.mx = in.my = in.wheel = 0; }
@@ -64,7 +64,7 @@ static uint32_t wndproc; static const uint32_t HWND_ = 0x10001;
 F(RegisterClassExA) { wndproc = ld<uint32_t>(ARG(0) + 8); RET(1, 0xc001); }
 F(CreateWindowExA) {
     rt_log("window '%s' %dx%d", ARG(2) ? cs(ARG(2)) : "", (int)ARG(6), (int)ARG(7)); win_create(ARG(2) ? cs(ARG(2)) : "", rt_width, rt_height);
-    look_start(); uint32_t c = g_alloc(48); memset(G(c), 0, 48); sto<uint32_t>(c, ARG(11)); if (wndproc) rt_call(s, wndproc, {HWND_, 1, 0, c}); g_free(c); RET(12, HWND_);
+    look_start(); parachute_start(); uint32_t c = g_alloc(48); memset(G(c), 0, 48); sto<uint32_t>(c, ARG(11)); if (wndproc) rt_call(s, wndproc, {HWND_, 1, 0, c}); g_free(c); RET(12, HWND_);
 }
 F(PostMessageA) { win_message(ARG(1), ARG(2), ARG(3)); RET(4, 1); }
 F(SendMessageA) { uint32_t r = wndproc ? rt_call(s, wndproc, {HWND_, ARG(1), ARG(2), ARG(3)}) : 0; RET(4, r); }
