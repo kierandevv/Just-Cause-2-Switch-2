@@ -50,8 +50,8 @@ builds nothing.
 
 ## Build
 
-Download the source of the [latest release](https://github.com/kierandevv/Just-Cause-2-Switch-2/releases) or clone this repository, into a folder without
-spaces in its path. In that folder:
+Clone this repository, or choose *Code* and *Download ZIP* above, into a folder without spaces in its path. That is newer than the release
+[v1](https://github.com/kierandevv/Just-Cause-2-Switch-2/releases/tag/v1): see [Changes since v1](#changes-since-v1). In that folder:
 
     python tools/build.py "C:/GOG Games/Just Cause 2 - Complete Edition" --check
     python tools/build.py "C:/GOG Games/Just Cause 2 - Complete Edition"
@@ -74,6 +74,15 @@ full game's memory, and choose *Just Cause 2*. Controls, motion, mouse, settings
 for a while first and then run `build.py` again, the console gets what was met there in advance.
 
 **Updating:** build again and replace `jc2.nro`, `jc2.ini`, `known.bin` and `foreseen.bin` on the card. Leave the folder `user` alone: it has your saves.
+
+## Changes since v1
+
+Tested on Windows, not yet on the console:
+
+- All graphics options (shadows, ambient occlusion, edge smoothing and the rest) change when you dock or undock, not with the next start.
+- Bought DLC parachutes and thrusters are kept after a restart. Ones lost before have to be bought again.
+- A fault that could freeze the game is fixed.
+- `/aniso` in `jc2.ini` goes to 6; the 7 of v1 was refused by the game. Take the new `jc2.ini` along when you update.
 
 ## Known limits
 
