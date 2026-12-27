@@ -67,7 +67,7 @@ static void window_size(uint32_t w, uint32_t h) { PFN_vkGetInstanceProcAddr g; s
     X(vkCreateFence) X(vkWaitForFences) X(vkResetFences) X(vkCreateSemaphore) X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) X(vkAcquireNextImageKHR) \
     X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateBufferView) X(vkDestroyBufferView) X(vkCreateSampler) X(vkDestroySampler) X(vkCreateShaderModule) X(vkCreateDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkCreateGraphicsPipelines) \
     X(vkCreatePipelineCache) X(vkGetPipelineCacheData) X(vkCreateDescriptorPool) X(vkAllocateDescriptorSets) X(vkFreeDescriptorSets) X(vkUpdateDescriptorSets) \
-    X(vkCmdPipelineBarrier) X(vkCmdBeginRendering) X(vkCmdEndRendering) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetBlendConstants) X(vkCmdSetStencilReference) \
+    X(vkCmdPipelineBarrier) X(vkCmdPipelineBarrier2) X(vkCmdBeginRendering) X(vkCmdEndRendering) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetBlendConstants) X(vkCmdSetStencilReference) \
     X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdCopyBuffer) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdCopyImage) X(vkCmdResolveImage) X(vkCmdBlitImage) X(vkCmdClearColorImage) X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults)
 #define X(n) static PFN_##n n;
 VK_GLOBAL(X) VK_INSTANCE(X) VK_DEVICE(X)
@@ -138,15 +138,44 @@ struct Uploads { VkCommandPool pool; VkCommandBuffer cb; Chunks mem; };         
 struct Frame { VkCommandPool pool; VkCommandBuffer cmd; VkFence fence; VkSemaphore ready; Chunks mem, constants; Uploads* up = nullptr; std::vector<D3dObj*> dead; std::vector<Block> blocks; bool used = false; uint32_t draws = 0; };
 static Frame frames[2]; static uint64_t frame_no = 1; static Frame* fr; static bool rendering; static uint32_t touched; // touched: T_ bits, what the next draw must look at again
 static std::mutex up_mx; static Uploads* up; static std::vector<Uploads*> up_free;                                   // under up_mx
-static VkQueryPool stamps; static double gpu_ms, gpu_worst;        // time the GPU took, for the log: two stamps a frame, null when it cannot
+static VkQueryPool stamps; static double gpu_ms, gpu_worst, gpu_last;        // time the GPU took, for the log: two stamps a frame, null when it cannot
 static VkCommandBuffer cmd() { return fr->cmd; }
+// JC2_PASSES=n, for finding what costs time: every nth frame is listed in the log, pass by pass and copy by copy, with the GPU's time for each
+static VkQueryPool step_stamps; static std::vector<std::string> step_text; static const uint32_t STEP_MAX = 512; static uint32_t draws; static bool step_listing;
+static std::string name_of(D3dObj* o) {                         // a texture or a view of one
+    if (!o || !o->gpu) return "-";
+    D3dObj* t = o->parent ? o->parent : o; char b[80]; snprintf(b, sizeof b, "#%u %ux%u f%u%s", g(t)->id, t->d(0), t->height(), t->format(), g(t)->samples > 1 ? " ms" : ""); std::string r = b;
+    if (o != t && o->desc.size() >= 12 && !o->whole && (o->d(1) > 4 || o->d(2))) { snprintf(b, sizeof b, " [%u %u %u]", o->d(1), o->d(2), o->desc.size() >= 16 ? o->d(3) : 0); r += b; }
+    return r;
+}
+static void show_steps() {                                      // of the frame that has just been waited for
+    uint32_t n = step_text.size(); if (!n) return;
+    std::vector<uint64_t> t(n); vkGetQueryPoolResults(dev, step_stamps, 0, n, 8 * n, t.data(), 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT); double k = gpu.limits.timestampPeriod / 1e6;
+    for (uint32_t i = 0; i < n; i++) rt_log("pass %3u %7.3f ms %s", i, i + 1 < n ? (t[i + 1] - t[i]) * k : 0, step_text[i].c_str());
+    step_text.clear(); step_listing = false;
+}
+static void note(const char* f, ...) {
+    if (!step_listing || step_text.size() >= STEP_MAX) return;
+    char b[400]; int n = snprintf(b, 32, "after %u draws: ", draws); va_list v; va_start(v, f); vsnprintf(b + n, sizeof b - n, f, v); va_end(v); vkCmdWriteTimestamp(cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, step_stamps, step_text.size()); step_text.push_back(b);
+}
 
 static void barrier(VkCommandBuffer c) {
     VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
     vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b, 0, 0, 0, 0);
 }
+static bool settled;                                            // nothing has been written since the last barrier in the frame's commands
+static bool off(const char* name) { const char* e = getenv(name); return e && !atoi(e); }                              // for comparing: JC2_x=0 does without
 static void end_pass() { if (rendering) vkCmdEndRendering(cmd()), rendering = false; }
-static void between() { end_pass(); barrier(cmd()); }           // before and after anything that is not a draw
+static void all_done() { barrier(cmd()); settled = true; }      // after a copy
+static void pass_done() {                                       // between passes: only what passes write, for only what draws read, so that the driver's other caches stay as they are
+    static const bool plain = off("JC2_EXACT"); end_pass(); if (settled) return;
+    settled = true; if (plain) return barrier(cmd());
+    const VkPipelineStageFlags2 out = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT; const VkAccessFlags2 wr = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, 0, out, wr, out | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, wr | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO}; d.memoryBarrierCount = 1; d.pMemoryBarriers = &b; vkCmdPipelineBarrier2(cmd(), &d);
+}
+static void clear_now();
+static void between() { clear_now(); end_pass(); if (!settled) barrier(cmd()); settled = false; }                     // before anything that is not a draw; all_done() after it
 static void begin(VkCommandPool pool, VkCommandBuffer c) { VK(vkResetCommandPool(dev, pool, 0)); VkCommandBufferBeginInfo b{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT}; VK(vkBeginCommandBuffer(c, &b)); }
 static void new_commands(VkCommandPool& pool, VkCommandBuffer& c) {
     VkCommandPoolCreateInfo p{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, 0, family}; VK(vkCreateCommandPool(dev, &p, 0, &pool));
@@ -158,7 +187,7 @@ static void open_frame() {
     if (fr->used) VK(vkWaitForFences(dev, 1, &fr->fence, 1, ~0ull));
     if (fr->up) STEP("contents arrived");
     uint32_t q = (uint32_t)(fr - frames) * 2; uint64_t w[2];
-    if (stamps && fr->used && vkGetQueryPoolResults(dev, stamps, q, 2, sizeof w, w, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && w[1] > w[0]) { double ms = (w[1] - w[0]) * (double)gpu.limits.timestampPeriod / 1e6; gpu_ms += ms; gpu_worst = std::max(gpu_worst, ms); if (fr->draws > 300) rt_gpu_time(ms); }
+    if (stamps && fr->used && vkGetQueryPoolResults(dev, stamps, q, 2, sizeof w, w, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && w[1] > w[0]) { double ms = (w[1] - w[0]) * (double)gpu.limits.timestampPeriod / 1e6; gpu_ms += ms; gpu_last = ms; gpu_worst = std::max(gpu_worst, ms); if (fr->draws > 300) rt_gpu_time(ms); }
     if (fr->up) { std::lock_guard l(up_mx); fr->up->mem.reset(); up_free.push_back(fr->up); fr->up = nullptr; }
     for (auto& b : fr->blocks) free_blocks[b.size_class].push_back(b);
     if (!fr->dead.empty()) STEP("destroying %u objects", (uint32_t)fr->dead.size());
@@ -177,10 +206,15 @@ static void open_frame() {
     if (!fr->dead.empty()) STEP("destroyed");
     fr->dead.clear(); fr->blocks.clear(); fr->mem.reset(); fr->constants.reset();
     begin(fr->pool, fr->cmd); if (stamps) vkCmdResetQueryPool(fr->cmd, stamps, q, 2), vkCmdWriteTimestamp(fr->cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, stamps, q);
-    barrier(fr->cmd); touched = ~0u;
+    static const int list = getenv("JC2_PASSES") ? std::max(1, atoi(getenv("JC2_PASSES"))) : 0; if (list) {
+        if (step_listing) { VK(vkDeviceWaitIdle(dev)); show_steps(); }
+        if (!step_stamps) { VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, 0, 0, VK_QUERY_TYPE_TIMESTAMP, STEP_MAX}; VK(vkCreateQueryPool(dev, &qi, 0, &step_stamps)); }
+        if (frame_no % list == 0) vkCmdResetQueryPool(fr->cmd, step_stamps, 0, STEP_MAX), step_listing = true, note("start");
+    }
+    all_done(); touched = ~0u;
 }
 static void submit(VkSemaphore wait, VkSemaphore done) {
-    end_pass(); barrier(fr->cmd); if (stamps) vkCmdWriteTimestamp(fr->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, stamps, (uint32_t)(fr - frames) * 2 + 1);
+    clear_now(); end_pass(); barrier(fr->cmd); note("end"); if (stamps) vkCmdWriteTimestamp(fr->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, stamps, (uint32_t)(fr - frames) * 2 + 1);
     VK(vkEndCommandBuffer(fr->cmd)); { std::lock_guard l(up_mx); fr->up = up; up = nullptr; }
     VkCommandBuffer c[2]; uint32_t n = 0; if (fr->up) { barrier(fr->up->cb); VK(vkEndCommandBuffer(fr->up->cb)); c[n++] = fr->up->cb; }
     c[n++] = fr->cmd; VkPipelineStageFlags st = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -242,9 +276,11 @@ static void make_texture(D3dObj* o, const SubData* init) {
     STEP("texture: %ux%ux%u format %u, %u mips, %u layers, usage %u, bind %x, data %d", o->d(0), o->height(), o->depth(), f, o->mips(), o->layers(), usage, bind, init != nullptr);
     static const bool none = left_out("JC2_NOTEX"); if (none && init && usage == 1) return;      // for finding faults: reads as black
     if (usage == 3) return make_staging(o);                     // the CPU's copy, filled from the GPU through one buffer
+    // The Switch 2's driver keeps its table for rejecting hidden pixels in blocks (ZCULL) only for depth images that nothing but drawing can write to. The game never copies into one.
+    static const bool cull = !off("JC2_ZCULL");
     VkImageCreateInfo i{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO}; i.imageType = o->is("ID3D10Texture3D") ? VK_IMAGE_TYPE_3D : o->is("ID3D10Texture1D") ? VK_IMAGE_TYPE_1D : VK_IMAGE_TYPE_2D;
     i.flags = (misc & 4 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0) | (depth ? 0 : VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT); i.format = t->fmt; i.extent = {o->d(0), o->height(), o->depth()}; i.mipLevels = o->mips(); i.arrayLayers = o->layers(); i.samples = (VkSampleCountFlagBits)t->samples;
-    i.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | (bind & 0x20 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0) | (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : 0);
+    i.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | (depth && cull ? 0 : VK_IMAGE_USAGE_TRANSFER_DST_BIT) | VK_IMAGE_USAGE_SAMPLED_BIT | (bind & 0x20 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0) | (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : 0);
     VmaAllocationCreateInfo a{0, VMA_MEMORY_USAGE_AUTO}; VK(vmaCreateImage(vma, &i, &a, &t->img, &t->mem, 0)); STEP("texture made");
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, 0, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, t->img, {t->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS}};
     std::lock_guard l(up_mx); Uploads& u = uploads(); vkCmdPipelineBarrier(u.cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, &b);
@@ -334,9 +370,10 @@ static void do_write(D3dObj* o, uint32_t at, uint32_t n, const uint8_t* p) {
         if (t->block.s.buf) fr->blocks.push_back(t->block);
         t->block = new_block(o->bytes); memcpy(t->block.s.p + at, p, n); touched |= T_VB | T_IB; return;
     }
-    Slice s = upload(n); memcpy(s.p, p, n); between(); VkBufferCopy c{s.off, at, n}; vkCmdCopyBuffer(cmd(), s.buf, t->buf, 1, &c); barrier(cmd());
+    if (step_listing) note("write buffer #%u, %u bytes", t->id, n);
+    Slice s = upload(n); memcpy(s.p, p, n); between(); VkBufferCopy c{s.off, at, n}; vkCmdCopyBuffer(cmd(), s.buf, t->buf, 1, &c); all_done();
 }
-static void do_fill(D3dObj* o, uint32_t sub, const Rows& r, const uint8_t* p) { if (!g(o)->img || !fillable(o)) return; Slice s = upload(r.bytes()); memcpy(s.p, p, r.bytes()); between(); fill(cmd(), o, sub, r, s); barrier(cmd()); }
+static void do_fill(D3dObj* o, uint32_t sub, const Rows& r, const uint8_t* p) { if (!g(o)->img || !fillable(o)) return; Slice s = upload(r.bytes()); memcpy(s.p, p, r.bytes()); if (step_listing) note("fill %s", name_of(o).c_str()); between(); fill(cmd(), o, sub, r, s); all_done(); }
 static void do_shadow(D3dObj* o, const uint8_t* p, size_t n) { if (Gpu* t = g(o); t && t->back) t->shadow.assign(p, p + n); }   // a staging texture, whole
 static Slice contents(D3dObj* o) {                              // where a buffer's present contents are, for drawing or copying from it
     Gpu* t = g(o);
@@ -353,32 +390,36 @@ static void do_copy(D3dObj* a, uint32_t as, const uint32_t at[3], D3dObj* b, uin
         if (x->constant && y->constant) { memmove(x->shadow.data() + at[0], y->shadow.data() + o, n); x->dirty = true; touched |= T_CONSTANTS; return; }
         if (x->streamed) return rt_log("gfx: GPU copy into a dynamic buffer: ignored");
         Slice f = contents(b); if (x->back) x->shadow.clear();
-        between(); VkBufferCopy c{f.off + o, at[0], n}; vkCmdCopyBuffer(cmd(), f.buf, x->back ? x->back : x->buf, 1, &c); return barrier(cmd());
+        between(); VkBufferCopy c{f.off + o, at[0], n}; vkCmdCopyBuffer(cmd(), f.buf, x->back ? x->back : x->buf, 1, &c); return all_done();
     }
     Sub l = d3d_sub(b, bs); VkOffset3D from{}; VkExtent3D e{l.w, l.h, l.d}; if (box) from = {(int)box[0], (int)box[1], (int)box[2]}, e = {box[3] - box[0], box[4] - box[1], box[5] - box[2]};
     VkOffset3D to{(int)at[0], (int)at[1], (int)at[2]}; FormatInfo fi = d3d_format(a->format());
+    if (x->img && x->aspect != VK_IMAGE_ASPECT_COLOR_BIT) { static int told; if (told++ < 5) rt_log("gfx: copy into a depth texture: it needs JC2_ZCULL=0"); }
     auto place = [&](D3dObj* o, uint32_t sub, VkOffset3D p, VkDeviceSize base) { Sub q = d3d_sub(o, sub); return VkBufferImageCopy{base + q.offset + p.z * q.slice + p.y / fi.block * q.pitch + p.x / fi.block * fi.bytes, q.pitch / fi.bytes * fi.block, 0, {}, {}, e}; };
+    if (step_listing) note("copy %s <- %s, %ux%ux%u%s", name_of(a).c_str(), name_of(b).c_str(), e.width, e.height, e.depth, x->back ? ", to the CPU" : "");
     auto one = [](VkImageAspectFlags f) { return f & VK_IMAGE_ASPECT_DEPTH_BIT ? (VkImageAspectFlags)VK_IMAGE_ASPECT_DEPTH_BIT : f; };
     if (x->back && y->back) return rt_log("gfx: staging to staging copy: ignored");
     if ((!x->back && !x->img) || (!y->back && !y->img)) return;       // left out by JC2_NOTEX
     if (x->back) { between(); x->shadow.clear(); VkBufferImageCopy c = place(a, as, to, 0); c.imageSubresource = layers(b, bs, one(y->aspect)); c.imageOffset = from; vkCmdCopyImageToBuffer(cmd(), y->img, VK_IMAGE_LAYOUT_GENERAL, x->back, 1, &c); }
     else if (y->back) { Slice s = contents(b); between(); VkBufferImageCopy c = place(b, bs, from, s.off); c.imageSubresource = layers(a, as, one(x->aspect)); c.imageOffset = to; vkCmdCopyBufferToImage(cmd(), s.buf, x->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c); }
     else { between(); VkImageCopy c{layers(b, bs), from, layers(a, as), to, e}; vkCmdCopyImage(cmd(), y->img, VK_IMAGE_LAYOUT_GENERAL, x->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c); }
-    barrier(cmd());
+    all_done();
 }
 static void do_read(D3dObj* o, uint8_t* to) { Gpu* t = g(o); finish(); memcpy(to, t->host, guest_bytes(o)); }
 static void do_resolve(D3dObj* a, uint32_t as, D3dObj* b, uint32_t bs) {
     if (!g(a) || !g(b)) return;
     if (g(b)->samples == 1) { uint32_t z[3] = {}; return do_copy(a, as, z, b, bs, nullptr); }
-    between(); Sub l = d3d_sub(b, bs); VkImageResolve r{layers(b, bs), {}, layers(a, as), {}, {l.w, l.h, 1}}; vkCmdResolveImage(cmd(), g(b)->img, VK_IMAGE_LAYOUT_GENERAL, g(a)->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r); barrier(cmd());
+    if (step_listing) note("resolve %s <- %s", name_of(a).c_str(), name_of(b).c_str());
+    between(); Sub l = d3d_sub(b, bs); VkImageResolve r{layers(b, bs), {}, layers(a, as), {}, {l.w, l.h, 1}}; vkCmdResolveImage(cmd(), g(b)->img, VK_IMAGE_LAYOUT_GENERAL, g(a)->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r); all_done();
 }
 static void do_mips(D3dObj* v) {
     D3dObj* o = v ? v->parent : nullptr; if (!o || !g(o) || !g(o)->img) return;
+    if (step_listing) note("mips %s", name_of(o).c_str());
     between();
     for (uint32_t m = 1; m < o->mips(); m++) {
         auto e = [&](uint32_t k) { return VkOffset3D{(int)mip(o->d(0), k), (int)mip(o->height(), k), (int)mip(o->depth(), k)}; };
         VkImageBlit b{{g(o)->aspect, m - 1, 0, o->layers()}, {{}, e(m - 1)}, {g(o)->aspect, m, 0, o->layers()}, {{}, e(m)}};
-        vkCmdBlitImage(cmd(), g(o)->img, VK_IMAGE_LAYOUT_GENERAL, g(o)->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR); barrier(cmd());
+        vkCmdBlitImage(cmd(), g(o)->img, VK_IMAGE_LAYOUT_GENERAL, g(o)->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR); all_done();
     }
 }
 
@@ -386,19 +427,41 @@ static void do_mips(D3dObj* v) {
 static struct { D3dObj* obj[S_OBJECTS]; uint32_t val[V_VALUES]; } S;
 static uint32_t pass_w, pass_h, pass_samples;
 struct Targets { D3dObj *rtv[8], *dsv; };
-static bool begin_pass(const Targets& t, VkAttachmentLoadOp load = VK_ATTACHMENT_LOAD_OP_LOAD, VkClearValue clear = {}, uint32_t what = 3) {
-    VkRenderingAttachmentInfo c[8], d; uint32_t n = 0, w = ~0u, h = ~0u, ly = ~0u;
-    auto fill_ = [&](VkRenderingAttachmentInfo& a, D3dObj* o, VkAttachmentLoadOp l) { a = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}; a.loadOp = l; a.storeOp = VK_ATTACHMENT_STORE_OP_STORE; a.clearValue = clear; if (Gpu* v = g(o); v && v->view) { a.imageView = v->view; a.imageLayout = VK_IMAGE_LAYOUT_GENERAL; w = std::min(w, v->w); h = std::min(h, v->h); ly = std::min(ly, v->layers); } };
-    for (uint32_t k = 0; k < 8; k++) { fill_(c[k], t.rtv[k], load); if (t.rtv[k]) n = k + 1; }
-    fill_(d, t.dsv, what & 1 ? load : VK_ATTACHMENT_LOAD_OP_LOAD); VkRenderingAttachmentInfo st = d; st.loadOp = what & 2 ? load : VK_ATTACHMENT_LOAD_OP_LOAD;
-    if (w == ~0u) return false;
-    between();
+// A clear waits for the pass that draws there next and becomes its start: a pass less, and on the Switch 2 the driver then has its
+// table for rejecting hidden pixels early from the first draw on. Whatever else could see the image first carries it out (clear_now).
+struct Clear { D3dObj* v; uint32_t what; VkClearValue x; };    // what: 1 depth, 2 stencil, 0 color
+static std::vector<Clear> clears;
+static bool begin_pass(const Targets& t, const Clear* only = nullptr) {
+    uint32_t n = 0, w = ~0u, h = ~0u, ly = ~0u; auto size = [&](D3dObj* o) { if (Gpu* v = g(o); v && v->view) w = std::min(w, v->w), h = std::min(h, v->h), ly = std::min(ly, v->layers); };
+    for (uint32_t k = 0; k < 8; k++) { size(t.rtv[k]); if (t.rtv[k]) n = k + 1; }
+    size(t.dsv); if (w == ~0u) return false;
+    Clear mine[9]; uint32_t m = 0; if (only) mine[m++] = *only;
+    else if (!clears.empty()) {                                // those that cover just what this pass draws on
+        std::erase_if(clears, [&](Clear& c) { Gpu* v = g(c.v); bool here = v->w == w && v->h == h && v->layers == ly && m < 9 && (c.v == t.dsv || std::count(t.rtv, t.rtv + 8, c.v)); if (here) mine[m++] = c; return here; });
+        clear_now();
+    }
+    VkRenderingAttachmentInfo c[8], d; auto fill_ = [&](VkRenderingAttachmentInfo& a, D3dObj* o, uint32_t what) {
+        a = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}; a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; a.storeOp = VK_ATTACHMENT_STORE_OP_STORE; if (Gpu* v = g(o); v && v->view) a.imageView = v->view, a.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        for (uint32_t k = 0; k < m; k++) if (mine[k].v == o && (mine[k].what & what) == what) a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, a.clearValue = mine[k].x; };
+    for (uint32_t k = 0; k < n; k++) fill_(c[k], t.rtv[k], 0);
+    fill_(d, t.dsv, 1); VkRenderingAttachmentInfo st; fill_(st, t.dsv, 2);
+    pass_done(); settled = false;
     bool stencil = t.dsv && g(t.dsv->parent) && g(t.dsv->parent)->aspect & VK_IMAGE_ASPECT_STENCIL_BIT;
     VkRenderingInfo i{VK_STRUCTURE_TYPE_RENDERING_INFO, 0, 0, {{}, {w, h}}, ly, 0, n, c, t.dsv ? &d : nullptr, stencil ? &st : nullptr};
+    if (step_listing) { std::string l; for (uint32_t k = 0; k < n; k++) l += name_of(t.rtv[k]) + (c[k].loadOp ? " cleared, " : ", "); note("pass %sdepth %s%s%s", l.c_str(), name_of(t.dsv).c_str(), t.dsv && d.loadOp ? " cleared" : "", t.dsv && st.loadOp ? " stencil cleared" : ""); }
     vkCmdBeginRendering(cmd(), &i); rendering = true; pass_w = w; pass_h = h; return true;
 }
-static void do_clear(D3dObj* v, const float* c) { if (!g(v)) return; VkClearValue x; memcpy(x.color.float32, c, 16); Targets t{}; t.rtv[0] = v; begin_pass(t, VK_ATTACHMENT_LOAD_OP_CLEAR, x); end_pass(); }
-static void do_clear_depth(D3dObj* v, uint32_t what, float z, uint8_t s) { if (!g(v) || !(what & 3)) return; VkClearValue x; x.depthStencil = {z, s}; Targets t{}; t.dsv = v; begin_pass(t, VK_ATTACHMENT_LOAD_OP_CLEAR, x, what); end_pass(); }
+static void clear_now() {
+    std::vector<Clear> l; l.swap(clears); for (auto& c : l) { Targets t{}; (c.what ? t.dsv : t.rtv[0]) = c.v; begin_pass(t, &c); end_pass(); }
+}
+static void clear_later(D3dObj* v, uint32_t what, const VkClearValue& x) {
+    static const bool wait = !off("JC2_MERGE"); if (!g(v) || !g(v)->view) return;
+    end_pass(); Clear* c = nullptr; for (auto& e : clears) if (e.v == v) c = &e;
+    if (!c) clears.push_back({v, what, x}); else if (!what) c->x = x; else { c->what |= what; if (what & 1) c->x.depthStencil.depth = x.depthStencil.depth; if (what & 2) c->x.depthStencil.stencil = x.depthStencil.stencil; }
+    if (!wait) clear_now();
+}
+static void do_clear(D3dObj* v, const float* c) { VkClearValue x; memcpy(x.color.float32, c, 16); clear_later(v, 0, x); }
+static void do_clear_depth(D3dObj* v, uint32_t what, float z, uint8_t s) { if (what & 3) clear_later(v, what & 3, {.depthStencil = {z, s}}); }
 
 // ---- pipelines: described by contents only, so that they can be noted in a file and made ahead of time in the next run ----
 struct PipeDesc {
@@ -409,7 +472,7 @@ struct PipeDesc {
 struct Layout { uint32_t id; VkDescriptorSetLayout set; uint32_t n; };
 struct Bind { uint32_t binding, slot, stage, kind, dim, type, range; VkDescriptorType t; };         // kind: 0 constants, 1 resource, 2 sampler; slot: in S.obj
 struct Program { Layout *l0, *l1; VkPipelineLayout layout; std::vector<Bind> cb, tex; };          // cb: the first cb_dynamic have dynamic offsets
-struct Pipe { PipeDesc d; VkPipeline p = nullptr; enum { IDLE, MAKING, DONE } state = IDLE; };
+struct Pipe { PipeDesc d; VkPipeline p = nullptr; enum { IDLE, MAKING, DONE } state = IDLE; uint32_t order = 0; };         // order: place in the list, the likeliest first
 static std::map<std::pair<uint32_t, uint32_t>, Program*> programs; static std::map<std::string, Layout*> layouts; static std::map<std::pair<uint32_t, uint32_t>, VkPipelineLayout> pipe_layouts;     // these and the next under pipe_mx
 static std::unordered_map<std::string, Pipe*> pipes; static std::unordered_multimap<uint64_t, Pipe*> waiting; static std::vector<Pipe*> to_make; static std::condition_variable pipe_cv, make_cv; static VkPipelineCache vk_cache; static uint32_t pipes_new; static Clock::time_point pipes_last;
 static Layout* layout_of(const std::vector<Bind>& b) {
@@ -493,12 +556,14 @@ static VkPipeline make_pipe(const PipeDesc& p) {                // on any thread
     VkPipeline r; VK(vkCreateGraphicsPipelines(dev, vk_cache, 1, &pi, 0, &r)); return r;
 }
 static void run_pipe(std::unique_lock<std::mutex>& l, Pipe* p) { p->state = Pipe::MAKING; l.unlock(); static std::atomic<uint32_t> nth; rt_mark("making pipeline", ++nth); VkPipeline v = make_pipe(p->d); rt_mark("made pipeline", nth); l.lock(); p->p = v; p->state = Pipe::DONE; pipe_cv.notify_all(); }
-static uint32_t stalls; static double stall_ms;                 // pipelines a draw had to wait for
+static uint32_t stalls; static double stall_ms, stall_all;                 // pipelines a draw had to wait for
+static bool later(Pipe* a, Pipe* b) { return a->order > b->order; }                                                   // to_make is a heap
 static VkPipeline pipeline(const PipeDesc& d) {
-    std::unique_lock l(pipe_mx); Pipe*& p = pipes[std::string((const char*)&d, sizeof d)]; if (!p) p = new Pipe{d}, pipes_new++, pipes_last = Clock::now();
+    std::unique_lock l(pipe_mx); Pipe*& p = pipes[std::string((const char*)&d, sizeof d)]; bool fresh = !p; if (!p) p = new Pipe{d}, pipes_new++, pipes_last = Clock::now();
     Pipe* q = p; if (q->state == Pipe::DONE) return q->p;
     auto t = Clock::now(); if (q->state == Pipe::IDLE) run_pipe(l, q); else pipe_cv.wait(l, [&] { return q->state == Pipe::DONE; });
-    stalls++; stall_ms += ms_since(t); return q->p;
+    double ms = ms_since(t); stalls++; stall_ms += ms; stall_all += ms; if (ms > 3) { static uint32_t told; if (told++ < 300) rt_log("pipeline made late in %.0f ms, %s: %016llx %016llx", ms, fresh ? "not in the list" : "not ready yet", (unsigned long long)d.vs, (unsigned long long)d.ps); }
+    return q->p;
 }
 // Two files in the user folder: the driver's own cache, and the descriptions of all pipelines used so far. Each is
 // {magic, size, hash, bytes}; one that is damaged is left out, and so is a cache from another GPU or driver. The descriptions
@@ -508,24 +573,26 @@ static uint64_t file_magic(uint32_t kind) {
     if (kind) { uint32_t v[4] = {0x3243504a, PIPES_VERSION * 16 + kind, has_d24, (uint32_t)sizeof(PipeDesc)}; return hash(v, sizeof v); }
     uint32_t v[6] = {0x3243504a, PIPES_VERSION * 16 + kind, gpu.vendorID, gpu.deviceID, gpu.driverVersion, (uint32_t)sizeof(PipeDesc)}; return hash(v, sizeof v) ^ hash(gpu.pipelineCacheUUID, VK_UUID_SIZE);
 }
-static std::vector<uint8_t> load_file(const char* name, uint32_t kind) {
-    std::vector<uint8_t> r; FILE* f = fopen((rt_user + name).c_str(), "rb"); if (!f) return r;
+static std::vector<uint8_t> load_file(const std::string& name, uint32_t kind) {
+    std::vector<uint8_t> r; FILE* f = fopen(name.c_str(), "rb"); if (!f) return r;
     uint64_t h[3]; if (fread(h, 8, 3, f) == 3 && h[0] == file_magic(kind) && h[1] < 1u << 30) { r.resize(h[1]); if (fread(r.data(), 1, r.size(), f) != r.size() || hash(r.data(), r.size()) != h[2]) r.clear(); }
-    fclose(f); if (r.empty()) rt_log("gfx: %s is not usable, starting afresh", name + 1);
+    fclose(f); if (r.empty()) rt_log("gfx: %s is not usable, starting afresh", name.c_str() + name.rfind('/') + 1);
     return r;
 }
 static void save_file(const char* name, uint32_t kind, const std::vector<uint8_t>& d) {
     std::string to = rt_user + name, t = to + ".tmp"; FILE* f = fopen(t.c_str(), "wb"); if (!f) return;
     uint64_t h[3] = {file_magic(kind), d.size(), hash(d.data(), d.size())}; bool ok = fwrite(h, 8, 3, f) == 3 && fwrite(d.data(), 1, d.size(), f) == d.size(); ok &= !fflush(f); ok &= !fclose(f); if (ok) os_replace(t.c_str(), to.c_str());
 }
-static void shader_ready(Shader* s) { for (auto [i, e] = waiting.equal_range(s->code_hash); i != e; ++i) { Pipe* p = i->second; if (shaders.count(p->d.vs) && (!p->d.ps || shaders.count(p->d.ps))) to_make.push_back(p); } waiting.erase(s->code_hash); make_cv.notify_all(); }
-static void maker(bool saves) {                                 // a background thread: makes noted pipelines as soon as their shaders exist, and saves
+static void shader_ready(Shader* s) { for (auto [i, e] = waiting.equal_range(s->code_hash); i != e; ++i) { Pipe* p = i->second; if (shaders.count(p->d.vs) && (!p->d.ps || shaders.count(p->d.ps))) to_make.push_back(p), std::push_heap(to_make.begin(), to_make.end(), later); } waiting.erase(s->code_hash); make_cv.notify_all(); }
+static std::atomic<bool> playing{false};                        // the last picture was one of play, not a menu or a loading screen
+static void maker(bool saves, bool helps) {                     // a background thread: makes noted pipelines as soon as their shaders exist, and saves. helps: only while there is no play to disturb
     std::unique_lock l(pipe_mx); uint32_t saved = 0;
     for (;;) {
+        if (helps && playing) { l.unlock(); std::this_thread::sleep_for(std::chrono::milliseconds(100)); l.lock(); continue; }
         make_cv.wait_for(l, std::chrono::seconds(saves ? 2 : 60), [] { return !to_make.empty(); });
-        if (!to_make.empty()) { Pipe* p = to_make.back(); to_make.pop_back(); if (p->state == Pipe::IDLE) run_pipe(l, p); continue; }
+        if (!to_make.empty()) { std::pop_heap(to_make.begin(), to_make.end(), later); Pipe* p = to_make.back(); to_make.pop_back(); if (p->state == Pipe::IDLE) run_pipe(l, p); continue; }
         if (!saves || saved == pipes_new || ms_since(pipes_last) < 3000) continue;                                       // when nothing new has come for a while
-        saved = pipes_new; std::vector<uint8_t> d, c; for (auto& p : pipes) d.insert(d.end(), (uint8_t*)&p.second->d, (uint8_t*)(&p.second->d + 1));
+        saved = pipes_new; std::vector<uint8_t> d, c; std::vector<Pipe*> all; for (auto& p : pipes) all.push_back(p.second); std::sort(all.begin(), all.end(), [](Pipe* a, Pipe* b) { return a->order < b->order; }); for (Pipe* p : all) d.insert(d.end(), (uint8_t*)&p->d, (uint8_t*)(&p->d + 1));
         l.unlock(); rt_mark("saving the pipelines"); size_t n = 0;
 #ifndef __SWITCH2__                                            // its driver keeps a cache of its own
         if (vkGetPipelineCacheData(dev, vk_cache, &n, nullptr) == VK_SUCCESS) { c.resize(n); if (vkGetPipelineCacheData(dev, vk_cache, &n, c.data()) == VK_SUCCESS) c.resize(n), save_file("/vulkan_cache.bin", 0, c); }
@@ -534,13 +601,16 @@ static void maker(bool saves) {                                 // a background 
     }
 }
 static void start_pipelines() {
-    std::vector<uint8_t> c = load_file("/vulkan_cache.bin", 0), d = load_file("/pipelines.bin", 1); VkPipelineCacheCreateInfo i{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, 0, 0, c.size(), c.data()};
+    std::vector<uint8_t> c = load_file(rt_user + "/vulkan_cache.bin", 0), d = load_file(rt_user + "/pipelines.bin", 1), more;
+    if (const char* e = getenv("JC2_PIPELINES")) more = load_file(e, 1), d.insert(d.end(), more.begin(), more.end());      // the list that came with the program, after the one that play has made here
+    VkPipelineCacheCreateInfo i{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, 0, 0, c.size(), c.data()};
     if (vkCreatePipelineCache(dev, &i, 0, &vk_cache) != VK_SUCCESS) { i.initialDataSize = 0; VK(vkCreatePipelineCache(dev, &i, 0, &vk_cache)); }
     std::lock_guard l(pipe_mx);
-    for (size_t k = 0; k + sizeof(PipeDesc) <= d.size(); k += sizeof(PipeDesc)) { Pipe* p = new Pipe; memcpy(&p->d, &d[k], sizeof(PipeDesc)); if (!pipes.try_emplace(std::string((char*)&d[k], sizeof(PipeDesc)), p).second) { delete p; continue; } waiting.insert({p->d.vs, p}); if (p->d.ps) waiting.insert({p->d.ps, p}); }
+    for (size_t k = 0; k + sizeof(PipeDesc) <= d.size(); k += sizeof(PipeDesc)) { Pipe* p = new Pipe; p->order = k / sizeof(PipeDesc) + 1; memcpy(&p->d, &d[k], sizeof(PipeDesc)); if (!pipes.try_emplace(std::string((char*)&d[k], sizeof(PipeDesc)), p).second) { delete p; continue; } waiting.insert({p->d.vs, p}); if (p->d.ps) waiting.insert({p->d.ps, p}); }
     rt_log("gfx: %u pipelines known, %u KB of driver cache", (uint32_t)pipes.size(), (uint32_t)(c.size() >> 10));
     // the validation layer (1.4, MSYS2) corrupts the heap now and then when several threads make pipelines at once
-    for (uint32_t k = 0, n = getenv("JC2_VALIDATE") ? 1 : getenv("JC2_NOMAKERS") ? 0 : std::clamp(os_cores() / 4, 1, 4); k < n; k++) os_thread([k] { maker(k == 0); }, STACK);
+    const uint32_t n = getenv("JC2_VALIDATE") ? 1 : getenv("JC2_NOMAKERS") ? 0 : std::clamp(os_cores() / 4, 1, 4), all = n && !getenv("JC2_VALIDATE") ? std::max<uint32_t>(n, std::clamp(os_cores() / 2, 1, 4)) : n;
+    for (uint32_t k = 0; k < all; k++) os_thread([k, n] { maker(k == 0, k >= n); }, STACK);
 }
 
 // ---- descriptor sets: found by what they hold. Ids are never used twice, so a set with a destroyed view is just never found again ----
@@ -578,7 +648,7 @@ static VkImageView no_view(uint32_t dim, uint32_t type) {
 }
 
 // ---- draws ----
-static uint32_t draws; static size_t pipes_used;
+static size_t pipes_used;
 static struct { Program* pr; VkPipeline pipe; VkDescriptorSet s0, s1; uint32_t off[28]; VkBuffer vb[16], ib; VkDeviceSize vb_off[16], ib_off; uint32_t ib_format, slots; } B;     // what the command buffer has bound; slots: vertex buffers in use
 struct PipeKey { uint32_t v[34]; bool operator==(const PipeKey& o) const { return !memcmp(v, o.v, sizeof v); } };
 struct PipeKeyHash { size_t operator()(const PipeKey& k) const { return hash(k.v, sizeof k.v); } };
@@ -791,17 +861,37 @@ static void scale(VkCommandBuffer q, D3dObj* bb, VkImageView to) {
     vkCmdBeginRendering(q, &i); vkCmdBindPipeline(q, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); vkCmdBindDescriptorSets(q, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &set, 0, 0); vkCmdSetViewport(q, 0, 1, &v); vkCmdSetScissor(q, 0, 1, &r); vkCmdDraw(q, 3, 1, 0, 0); vkCmdEndRendering(q);
 }
 static double busy_ms;                                          // the worker's time, waits included
+// Where the time of each frame went, for the log. A long one missed at least one turn of a 60 Hz display; it counts for what took most of it.
+static struct Pace {
+    enum { GAME, RENDERER, PIPELINES, GPU, DISPLAY, CAUSES }; float ms[300], worst = 0; uint32_t n = 0, late[CAUSES] = {}; char why[160] = "";
+    Clock::time_point last; double busy = 0, wait = 0, pipes = 0; bool on = false;
+    void frame() {
+        auto now = Clock::now(); double all = std::chrono::duration<double, std::milli>(now - last).count(), b = busy_ms - busy, w = waited - wait, p = stall_all - pipes; last = now; busy = busy_ms; wait = waited; pipes = stall_all;
+        if (!on) { on = true; return; }
+        if (n < 300) ms[n++] = all;
+        if (all < 25) return;
+        double t[CAUSES] = {all - b, b - w - p, p, gpu_last > 15.5 ? w : 0, gpu_last > 15.5 ? 0 : w}; int c = std::max_element(t, t + CAUSES) - t; late[c]++;
+        if (all > worst) worst = all, snprintf(why, sizeof why, "; the worst: game %.0f, renderer %.0f, pipelines %.0f, waiting %.0f, GPU %.1f, %u draws%s", t[GAME], t[RENDERER], p, w, gpu_last, draws, rt_loading() ? ", reading files" : "");
+    }
+    std::string text() {                                       // and starts afresh
+        if (!n) return ""; std::sort(ms, ms + n); char b[400];
+        snprintf(b, sizeof b, "; frames of %.1f ms, 95%% in %.1f, 99%% in %.1f, all in %.1f; long: %u game, %u renderer, %u pipelines, %u GPU, %u display%s", ms[n / 2], ms[n * 95 / 100], ms[n * 99 / 100], ms[n - 1], late[0], late[1], late[2], late[3], late[4], why);
+        n = 0; worst = 0; *why = 0; memset(late, 0, sizeof late); return b;
+    }
+    void afresh() { busy = wait = 0; }                         // the sums it reads start at 0 again
+} pace;
 static void do_present(D3dObj* bb, uint32_t interval) {
     rt_alive(); rt_first_picture();
     if (!g(bb)) return;
+    pace.frame();
     static uint32_t no; static uint32_t shot = getenv("JC2_SHOT") ? atoi(getenv("JC2_SHOT")) : 0; static bool shot_out = getenv("JC2_SHOTOUT"); static auto t0 = Clock::now(); no++;       // JC2_SHOT=n: save every nth frame as frame_<number>.bmp; JC2_SHOTOUT=1: screenshots of the scaled output
     static uint64_t all_draws; all_draws += draws;
     if (no % 300 == 0) {
         VmaBudget bu[VK_MAX_MEMORY_HEAPS]; vmaGetHeapBudgets(vma, bu); const VkPhysicalDeviceMemoryProperties* mp; vmaGetMemoryProperties(vma, &mp); uint32_t blocks = 0; uint64_t bytes = 0; for (uint32_t k = 0; k < mp->memoryHeapCount; k++) blocks += bu[k].statistics.blockCount, bytes += bu[k].statistics.blockBytes;
-        std::unique_lock l(pipe_mx); uint32_t st = stalls; double sm = stall_ms; stalls = 0; stall_ms = 0; l.unlock();
-        rt_log("frame %u: %u draws, %.1f ms, %u pipelines; %.0f draws and %.2f ms of renderer a frame, %.2f waiting; GPU %.2f ms, %.2f at worst; %u pipelines made late in %.0f ms; %u sets, %u memory blocks, %llu MB", no, draws, ms_since(t0) / 300, (uint32_t)pipes_used, all_draws / 300., (busy_ms - waited) / 300, waited / 300, gpu_ms / 300, gpu_worst, st, sm, (uint32_t)sets.size(), blocks, (unsigned long long)(bytes >> 20)); t0 = Clock::now(); busy_ms = waited = gpu_ms = gpu_worst = 0; all_draws = 0;
+        std::unique_lock l(pipe_mx); uint32_t st = stalls; double sm = stall_ms; stalls = 0; stall_ms = 0; uint32_t left = to_make.size(); l.unlock();
+        rt_log("frame %u: %u draws, %.1f ms, %u pipelines; %.0f draws and %.2f ms of renderer a frame, %.2f waiting; GPU %.2f ms, %.2f at worst; %u pipelines made late in %.0f ms; %u sets, %u memory blocks, %llu MB%s; %u pipelines still to make", no, draws, ms_since(t0) / 300, (uint32_t)pipes_used, all_draws / 300., (busy_ms - waited) / 300, waited / 300, gpu_ms / 300, gpu_worst, st, sm, (uint32_t)sets.size(), blocks, (unsigned long long)(bytes >> 20), pace.text().c_str(), left); t0 = Clock::now(); busy_ms = waited = gpu_ms = gpu_worst = 0; pace.afresh(); all_draws = 0;
     }
-    static Clock::time_point shown_at; bool few = draws < 60; fr->draws = draws; draws = 0; if (no % 600 == 0) drop_old_sets();
+    static Clock::time_point shown_at; bool few = draws < 60; playing = draws > 300 && !rt_loading(); fr->draws = draws; draws = 0; if (no % 600 == 0) drop_old_sets();
     std::string want = win_shot(); if (want.empty() && shot && no % shot == 0) want = "frame_" + std::to_string(no);
     VmaAllocation shot_mem; void* shot_p; VkBuffer shot_buf = nullptr; auto name = [&] { return rt_user + "/" + want + ".bmp"; };
     if (!want.empty() && !shot_out) {
@@ -818,7 +908,7 @@ static void do_present(D3dObj* bb, uint32_t interval) {
     for (int n = 0; n < 2 && r == VK_ERROR_OUT_OF_DATE_KHR; n++) { if (n) make_chain(); if (chain && chain_size.width && chain_size.height) r = vkAcquireNextImageKHR(dev, chain, ~0ull, fr->ready, 0, &i); }                // resized: make it anew and go on
     if (r < 0 && r != VK_ERROR_OUT_OF_DATE_KHR) fail("acquire", r);
     waited += ms_since(t); if (r == VK_ERROR_OUT_OF_DATE_KHR) { submit(nullptr, nullptr); open_frame(); return; }          // minimised: nothing to show it on
-    bool stale = r == VK_SUBOPTIMAL_KHR; between();
+    note("to the screen"); bool stale = r == VK_SUBOPTIMAL_KHR; between();
     auto turn = [&](VkImageLayout a, VkImageLayout b) { VkImageMemoryBarrier x{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, a, b, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, chain_img[i], {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}}; vkCmdPipelineBarrier(cmd(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, &x); };
     VkExtent2D from{bb->d(0), bb->d(1)}; VkImageLayout l = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     if (from.width == chain_size.width && from.height == chain_size.height && g(bb)->samples == 1) {
@@ -1011,7 +1101,7 @@ bool gfx_init() {
     if (!h.samplerAnisotropy) max_aniso = 1;
     if (!h.textureCompressionBC) rt_log("gfx: this GPU cannot read the game's compressed textures");
     bool rb2 = r2 && rb.robustBufferAccess2; rb = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, 0, rb2, 0, null_ok};             // reads past a buffer give zero; unbound resources read as zero
-    v3 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, r2 ? &rb : nullptr}; v3.dynamicRendering = v3.shaderDemoteToHelperInvocation = 1; v2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &v3}; v2.samplerMirrorClampToEdge = can_mirror_clamp;
+    v3 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, r2 ? &rb : nullptr}; v3.dynamicRendering = v3.synchronization2 = v3.shaderDemoteToHelperInvocation = 1; v2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &v3}; v2.samplerMirrorClampToEdge = can_mirror_clamp;
     float pr = 1; VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, family, 1, &pr}; std::vector<const char*> de; if (!headless) de.push_back("VK_KHR_swapchain"); if (r2) de.push_back("VK_EXT_robustness2"); VkDevice made;
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &v2, 0, 1, &qi, 0, 0, (uint32_t)de.size(), de.data(), &can}; VK(vkCreateDevice(phys, &di, 0, &made));
 #define X(n) n = (PFN_##n)vkGetDeviceProcAddr(made, #n);

@@ -6,8 +6,8 @@
 Needs build/switch/jc2.nro (tools/build_switch.sh) and build/win/jc2.exe (tools/build_pc.sh): the game compiles a few shaders while
 it starts, one for each level of edge smoothing, and the console has no compiler for them. The PC version is started, hidden, once
 for each level to collect them in build/hlsl. Lists of pipelines (user/pipelines.bin of PC runs) put into build/pipelines are merged
-and go along, so that the console can prepare them in advance instead of stopping for each one when it first shows up. Everything taken from the game comes from your own copy; keep the result to yourself."""
-import io, os, shutil, struct, subprocess, sys, time
+and go along, with those that the names and inputs of the game's shaders let one foresee, so that the console can prepare them in advance instead of stopping for each one when it first shows up. Everything taken from the game comes from your own copy; keep the result to yourself."""
+import io, os, re, shutil, struct, subprocess, sys, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FILES = ['JustCause2.exe', 'fmodex.dll', 'fmod_event.dll', 'PathEngine.dll', 'DX10_Shaders_F.shader_bundle', 'DX10_SpecialShaders_F.shader_bundle']
@@ -67,8 +67,63 @@ def plain(d):
     return bytes(d)
 
 
-def pipelines(to):
-    """one pipelines.bin of all in build/pipelines; the layout is that of save_file in gfx.cpp"""
+def bundle(file):
+    """the game's shaders: {hash: (names, is a pixel shader, inputs, outputs)}; an input or output: (name, index): (register, components, type)"""
+    b, at, all_ = file.read_bytes(), 0, {}
+    while (d := b.find(b'DXBC', at)) >= 0:
+        code = b[d:d + struct.unpack_from('<I', b, d + 24)[0]]
+        name, at, part = re.findall(rb'(\w+)\0+$', b[at:d])[-1].decode(), d + len(code), {}
+        for (o,) in struct.iter_unpack('<I', code[32:32 + 4 * struct.unpack_from('<I', code, 28)[0]]):
+            part[code[o:o + 4]] = o + 8
+        pixel, sides = struct.unpack_from('<H', code, part.get(b'SHDR', part.get(b'SHEX')) + 2)[0] == 0, []
+        for tag in (b'ISGN', b'OSGN'):
+            o, side = part[tag], {}
+            for k in range(struct.unpack_from('<I', code, o)[0]):
+                n, index, system, kind, reg, mask = struct.unpack_from('<6I', code, o + 8 + 24 * k)
+                n = code[o + n:code.index(0, o + n)].decode().upper()
+                if not n.startswith('SV_') and not system:
+                    side[n, index] = reg, mask >> 8 & 255 if pixel and tag == b'ISGN' else mask & 255, kind
+            sides.append(side)
+        all_.setdefault(digest(code), ([], pixel, *sides))[0].append(name)
+    return all_
+
+
+def foreseen(known, shaders):
+    """Pipelines no run has met yet. The Switch 2's driver spends 10 to 40 ms on each new pair of shaders, and next to nothing on another
+    pipeline with the same pair, so what counts is the pair: a pixel shader goes with the vertex shaders that supply what it reads and
+    whose name begins alike. (Of the pairs met on the PC that finds all but those every start has: effects over the whole screen.)
+    The other fields are those of the most similar pipeline known."""
+    same = lambda x, y: next((k for k, (i, j) in enumerate(zip(x, y)) if i != j), min(len(x), len(y)))
+    alike = lambda a, b: max(same(x, y) for x in shaders[a][0] for y in shaders[b][0])
+    skip = re.compile('stereo|_only_|debug|wireframe|^nv')                       # 3D screens, tests, water for one maker's cards
+    by_vs = {}
+    for d in known:
+        by_vs.setdefault(struct.unpack_from('<Q', d)[0], []).append(d)
+    have, out = {d[:16] for d in known}, []
+    wanted = lambda h, pixel: shaders[h][1] == pixel and not all(skip.search(n) for n in shaders[h][0])
+    for v in (h for h in shaders if wanted(h, False)):
+        for p in (h for h in shaders if wanted(h, True)):
+            gives, reads, pair = shaders[v][3], shaders[p][2], struct.pack('<2Q', v, p)
+            if pair in have or alike(v, p) < 4 or any(k not in gives or gives[k][0] != r[0] or r[1] & ~gives[k][1] for k, r in reads.items()):
+                continue
+            base = by_vs.get(v)
+            if base:
+                d = bytearray(max(base, key=lambda d: (alike(p, q) if (q := struct.unpack_from('<Q', d, 8)[0]) in shaders else 0, d)))
+            else:                                                               # its vertices: each value in a buffer's own place, as a vector
+                near = [d for d in known if struct.unpack_from('<I', d, 36)[0] and struct.unpack_from('<Q', d)[0] in shaders]
+                d = bytearray(max(near, key=lambda d: (alike(struct.unpack_from('<Q', d)[0], v), d)))
+                ins = sorted(shaders[v][2].values())[:16]
+                d[28:36], d[64:512] = struct.pack('<2I', len(ins), 1), bytes(448)
+                for k, (reg, _, kind) in enumerate(ins):
+                    struct.pack_into('<4I', d, 64 + 16 * k, reg, 0, {1: 107, 2: 108}.get(kind, 109), 16 * k)         # R32G32B32A32: UINT, SINT, SFLOAT
+                struct.pack_into('<3I', d, 320, 0, 16 * len(ins), 0)
+            d[:16] = pair
+            out.append((len(gives) != len(reads), -alike(v, p), bytes(d)))      # the likeliest first
+    return [d for *_, d in sorted(out)]
+
+
+def pipelines(to, game):
+    """one pipelines.bin of all in build/pipelines, and after them those foreseen; the layout is that of save_file in gfx.cpp"""
     size, version, all_ = 704, 2, {}
     for p in sorted((ROOT / 'build/pipelines').glob('*.bin')):
         b = p.read_bytes()
@@ -80,11 +135,13 @@ def pipelines(to):
             d = plain(bytearray(b[k:k + size]))
             if d:
                 all_[d] = 1
+    n = len(all_)
     if all_:
+        all_ = list(all_) + foreseen(all_, bundle(game / FILES[4]))
         d = b''.join(all_)
         to.parent.mkdir(parents=True, exist_ok=True)
         to.write_bytes(struct.pack('<3Q', digest(struct.pack('<4I', 0x3243504a, version * 16 + 1, 1, size)), len(d), digest(d)) + d)
-    return len(all_)
+    return '%d pipelines known in advance and %d foreseen' % (n, len(all_) - n)
 
 
 def icon(exe):
@@ -139,7 +196,8 @@ def main():
         copy(p, out / 'game' / p.relative_to(game))
     for p in hlsl.values():
         copy(p, out / 'user' / p.name)
-    print(pipelines(out / 'user/pipelines.bin'), 'pipelines known in advance')
+    (out / 'user/pipelines.bin').unlink(missing_ok=True)                        # where the list used to be: user/ is the player's, and theirs is kept
+    print(pipelines(out / 'pipelines.bin', game))
     try:
         (out / 'jc2.nro').write_bytes(with_icon(nro.read_bytes(), icon(game / FILES[0])))
     except ImportError:

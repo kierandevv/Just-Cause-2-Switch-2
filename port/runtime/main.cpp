@@ -384,10 +384,12 @@ static int game() {
 static void setenv(const char* k, const char* v, int) { _putenv_s(k, v); }
 #endif
 // The size the game draws at follows what the GPU can do in 60 frames a second: STEPS steps from the size in the options down to a
-// lowest height. The limits below were tried on the GPU times of a console session of 24 minutes. Only the GPU's own time counts, as a smaller picture does not help the CPU. The steps found are kept for the next start.
+// lowest height. Only the GPU's own time counts, as a smaller picture does not help the CPU. The steps found are kept for the next start.
+// The limits below were tried on the GPU times of a console session: half the late frames of the rule before (4 seconds over the
+// limit to go down, 20 or more under it to go up), at the same size on average.
 static std::string options[2];                                // of the game: handheld, docked
 static const int STEPS = 6;
-struct Adapt { bool on = false; int mode = 0, step[2] = {}, frames = 0, slow = 0, fast = 0, need = 10, since_up = 1000; double sum = 0, scale = 1; std::mutex m; };
+struct Adapt { bool on = false; int mode = 0, step[2] = {}, frames = 0, slow = 0, fast = 0, need = 5, since_up = 1000; double sum = 0, part = 0, scale = 1; std::mutex m; };
 static Adapt& ad = *new Adapt;
 static int option(const std::string& a, const char* k) { size_t p = a.find(k); return p == std::string::npos ? 0 : atoi(a.c_str() + p + strlen(k)); }
 static bool size_at(int mode, int step, int& w, int& h) {     // false: there is no such step
@@ -398,21 +400,25 @@ static bool size_at(int mode, int step, int& w, int& h) {     // false: there is
 static std::string sizes() { std::string r; for (int m = 0; m < 2; m++) for (int k = 0; k <= STEPS; k++) { int w, h; size_at(m, k, w, h); r += std::to_string(h) + "_"; } return r; }      // steps kept under other settings do not count
 static void take_size(const char* why) {                      // the game is told that its window has another size
     int w, h; if (!size_at(ad.mode, ad.step[ad.mode], w, h)) return;
-    rt_log("%s: drawing at %dx%d", why, w, h); win_message(5, 0, w | h << 16); ad.frames = -60; ad.sum = 0; ad.slow = ad.fast = 0;
+    rt_log("%s: drawing at %dx%d", why, w, h); win_message(5, 0, w | h << 16); ad.frames = -30; ad.sum = ad.part = 0; ad.slow = ad.fast = 0;
     if (ad.on) if (FILE* f = fopen((rt_user + "/size.txt").c_str(), "w")) { fprintf(f, "%d %d %s\n", ad.step[0], ad.step[1], sizes().c_str()); fclose(f); }
 }
 void rt_gpu_time(double ms) {                                 // from the renderer, for each frame of play
     if (!ad.on || rt_loading()) return;
     std::lock_guard l(ad.m); if (++ad.frames <= 0) return;
-    ad.sum += ms * ad.scale; if (ad.frames < 120) return;
-    double avg = ad.sum / ad.frames; ad.frames = 0; ad.sum = 0; ad.since_up++; int& st = ad.step[ad.mode], w, h, w2, h2; size_at(ad.mode, st, w, h);
+    ad.sum += ms * ad.scale; ad.part += ms * ad.scale; if (ad.frames % 30) return;
+    double avg = ad.part / 30; ad.part = 0; bool much = avg > 17.2, whole = ad.frames >= 120; if (!much && !whole) return;          // far too slow for half a second: do not wait for more
+    if (!much) avg = ad.sum / ad.frames;
+    if (whole) ad.since_up++;
+    ad.frames = 0; ad.sum = 0; int& st = ad.step[ad.mode], w, h, w2, h2; size_at(ad.mode, st, w, h);
+    auto at_size = [&] { return avg * (.25 + .75 * w2 * h2 / ((double)w * h)); };      // a quarter of the time does not depend on the size: 2560x1440 to 2136x1200 took it to .77
     ad.slow = avg > 15.2 ? ad.slow + 1 : 0; char b[80]; snprintf(b, sizeof b, "GPU at %.1f ms a frame", avg);
-    if (ad.slow >= 2 && size_at(ad.mode, st + 1, w2, h2)) {
-        do st++; while (avg * w2 * h2 / ((double)w * h) > 14.8 && size_at(ad.mode, st + 1, w2, h2));
-        if (ad.since_up < 30) ad.need = std::min(ad.need * 3, 600);      // it had just been raised: wait longer the next time
+    if ((much || ad.slow >= 2) && size_at(ad.mode, st + 1, w2, h2)) {
+        do st++; while (at_size() > 14.8 && size_at(ad.mode, st + 1, w2, h2));
+        if (ad.since_up < 30) ad.need = std::min(ad.need * 2, 30);       // it had just been raised: wait longer the next time
         return take_size(b);
     }
-    ad.fast = st && size_at(ad.mode, st - 1, w2, h2) && avg * w2 * h2 / ((double)w * h) < 13.5 ? ad.fast + 1 : std::max(0, ad.fast - 2);
+    ad.fast = st && size_at(ad.mode, st - 1, w2, h2) && at_size() < 13.9 ? ad.fast + 1 : std::max(0, ad.fast - 1);
     if (ad.fast >= ad.need) { st--; ad.since_up = 0; take_size(b); }
 }
 // Docked or undocked while playing. The options that are not the size need a restart.
@@ -435,7 +441,7 @@ int main(int, char** argv) {                                  // jc2.nro, jc2.in
     std::set_terminate([] { try { if (auto e = std::current_exception()) std::rethrow_exception(e); } catch (const std::exception& e) { fprintf(stderr, "exception: %s\n", e.what()); } catch (...) {} abort(); });
     rt_log("Just Cause 2 for Switch 2, built " __DATE__ " " __TIME__ "; folder %s", dir.c_str());
     os_init(); rt_game = dir + "/game"; rt_user = dir + "/user"; auto ini = read_ini(dir + "/jc2.ini");
-    setenv("JC2_RECORD", "0", 1); setenv("JC2_ISOLATE", "0", 1);      // unless jc2.ini says otherwise
+    setenv("JC2_RECORD", "0", 1); setenv("JC2_ISOLATE", "0", 1); setenv("JC2_PIPELINES", (dir + "/pipelines.bin").c_str(), 1);      // unless jc2.ini says otherwise
     for (auto& v : ini) if (!v.first.compare(0, 4, "JC2_")) setenv(v.first.c_str(), v.second.c_str(), 1);
     os_mkdir(rt_user.c_str()); options[0] = ini["handheld"]; options[1] = ini["docked"]; ad.mode = plat_docked(); start_options();
     const int isolate = atoi(getenv("JC2_ISOLATE")); if (starts_bad && isolate) setenv("JC2_STEPS", "1", 1), setenv("NVK_DEBUG", "errors", 1), rt_log("%d starts ended early: each graphics step is logged", starts_bad);

@@ -52,6 +52,9 @@ no picture comes for 20 seconds, the log lists what each thread is in; `out/func
 `audio.cpp` plays FMOD's output (waveOut). `fmodex.dll` is UPX-packed: its own unpacker runs, recompiled, at start-up.
 `window.cpp` presents keyboard and mouse as DirectInput devices and gamepads as XInput ones. What it and the renderer need from the
 system is `plat.h`: `plat_sdl.cpp` for Windows (SDL3), `plat_switch.cpp` for the Switch 2 (libounce, with its own sound mixer).
+`look.cpp` turns the game's camera by exact angles, next to the sticks: `plat_switch.cpp` works them out from the motion sensor and from a
+Joy-Con 2 used as a mouse. The settings are in `port/switch/jc2.ini`; lines with `input:` and `look:` in the log tell what happens.
+In a `JC2_CMD` file, `look 10 -5` turns the view (degrees right and up) and `view` logs its angles.
 
 ## Graphics
 
@@ -59,14 +62,17 @@ system is `plat.h`: `plat_sdl.cpp` for Windows (SDL3), `plat_switch.cpp` for the
 compiled shaders to SPIR-V while it runs. The game compiles five small shaders from source, depending on `/msaa`; Windows does that
 itself and leaves them in the user folder as `hlsl_*.dxbc`, other systems need these files (`make_sd.py` collects them).
 Pipelines and the driver's cache are kept in the user folder, so only the first visit to a place prepares graphics programs.
-`pipelines.bin` is good for any GPU: `make_sd.py` merges those in `build/pipelines` and puts them on the card.
+`pipelines.bin` is good for any GPU: `make_sd.py` merges those in `build/pipelines`, adds those that the shaders' names and inputs let it
+foresee, and puts the list next to `jc2.nro` (`JC2_PIPELINES=<file>` on the PC). What play adds is kept in the user folder.
+For finding faults and costs: `JC2_MERGE=0` gives each clear its own pass, `JC2_EXACT=0` uses full barriers between passes, `JC2_ZCULL=0` creates
+depth images as before, and `JC2_PASSES=n` lists every nth frame pass by pass with the GPU's time.
 `D3DX10GetImageInfoFromMemory` gives the same answers as Microsoft's library; the game relies on 16-bit textures being called RGBA8.
 
 ## Speed
 
 On the Switch 2 the size the game draws at follows the GPU's time (`rt_gpu_time` in `main.cpp`, options in `jc2.ini`). To try it on
 the PC: `JC2_ADAPT=1 JC2_GPUSCALE=8` with a `/width` and `/height` in `JC2_ARGS` acts as if the GPU were eight times slower.
-Every 300 frames the log shows the frame time, the renderer's CPU time and the GPU's time.
+Every 300 frames the log shows the frame time (typical, 95%, 99%, longest), the renderer's CPU time, the GPU's time, and what made frames long.
 Registers of the recompiled code are local variables that are written back only around calls. The city benchmark (up to 9,000 draws a
 frame) takes 3.4 ms a frame on a Ryzen 7 9800X3D with an RTX 5080, without v-sync at 1280x720. While the game shows a loading
 screen it is not held to the display's rate, because it loads a fixed amount per frame.
@@ -85,7 +91,8 @@ for the logarithm of a negative number, which has no valid answer. `tools/mmxtes
 
 The console's code can be tested on ARM64 Linux in an emulator: `sh tools/build_pc.sh ARM=1` in WSL (with `g++-aarch64-linux-gnu`)
 builds it in `~/jc2/build`, `qemu-aarch64` runs it, without a screen, on Mesa's software renderer. That covers everything but `plat_switch.cpp`.
-`sh tools/test_switch.sh` in WSL tests that file's sound, controllers, docking, waits and file access against stand-ins for the system.
+`sh tools/test_switch.sh` in WSL tests that file's sound, buttons, motion sensor, mouse, docking, waits and file access against stand-ins for
+the system. `LOG=1` shows its log, and single parts can be named.
 
 `port/tests/dxbc_test.cpp` translates every shader in the given files, for checking with `spirv-val`.
 
@@ -99,9 +106,10 @@ builds it in `~/jc2/build`, `qemu-aarch64` runs it, without a screen, on Mesa's 
 
 ## Not proven
 
-On a Switch 2 the game was played for about 30 minutes, docked and handheld, with sound and saving working (27 December 2026). The log of that
-session shows 60 frames per second on average in both modes, with dips to 44 at worst, at 720 lines handheld and 1080 to 1440 docked. A start in the
-dock, with soft shading on, held only 49; it is off there now and the size follows the GPU in finer steps, which is not confirmed on the console yet.
+On a Switch 2 the game was played for two longer sessions, docked and handheld, with sound and saving working (27 December 2026). The log of the
+second shows 60 frames per second handheld and 59 docked on average, 51 and 49 in the slowest 300 frames. Changed since and not yet confirmed on the
+console: the buttons by letter, the motion sensor, the Joy-Con 2 mouse, the cheaper passes and barriers in `gfx.cpp`, the foreseen pipelines and the
+quicker change of size. On the PC the camera's exact turns were measured on foot, aiming, in freefall and under the parachute, not in vehicles or at mounted guns.
 Rumble, sleep and long sessions are not reported on. Ordinary scenes have a quarter to half as many draws. Missions beyond the first, gunfights, vehicles and
 the DLC items in play are untested as well.
 
@@ -113,3 +121,7 @@ of threads will tell.
 
 The idea of a static recompilation for the Switch 2 follows [fnvOunce](https://github.com/Bugel/fnvOunce); no code is taken from it. The console version stands on
 libounce and OunceVK (Mesa's NVK), the PC version on SDL3, and both on the Vulkan Memory Allocator. Just Cause 2 belongs to its owners; a copy of your own is needed.
+
+## License
+
+MIT, see `LICENSE`; `THIRD-PARTY.md` lists what comes from others. Neither gives any rights to the game.

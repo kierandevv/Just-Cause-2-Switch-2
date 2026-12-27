@@ -22,14 +22,15 @@ void win_button(int b, bool on) { std::lock_guard l(m); set_button(b, on); }
 void win_move(int x, int y, int z) { std::lock_guard l(m); move(x, y, z); }
 void win_release() { std::lock_guard l(m); for (int k = 0; k < 256; k++) if (in.key[k]) set_key(k, false); for (int k = 0; k < 8; k++) if (in.button[k]) set_button(k, false); }
 void win_pad(const Pad& p, bool present) { std::lock_guard l(m); pad = p; pad_on = present; }
+bool win_steers() { std::lock_guard l(m); return abs(pad.lx) > 8000; }                                    // for look.cpp: the left stick is pushed sideways
 bool win_create(const char* title, uint32_t w, uint32_t h) {
     if (!plat_open(title, w, h, getenv("JC2_HIDDEN"))) return rt_log("no window: %s", plat_error()), false;
     std::lock_guard l(m); for (WinMsg x : {WinMsg{0x1c, 1, 0}, {6, 1, 0}, {7, 0, 0}}) q.push_back(x);                     // WM_ACTIVATEAPP, WM_ACTIVATE, WM_SETFOCUS
     return true;
 }
 static const struct { const char* name; uint16_t bit; } PAD[] = {{"up", 1}, {"down", 2}, {"left", 4}, {"right", 8}, {"start", 16}, {"back", 32}, {"ls", 64}, {"rs", 128}, {"lb", 256}, {"rb", 512}, {"a", 0x1000}, {"b", 0x2000}, {"x", 0x4000}, {"y", 0x8000}};
-static std::string shot_name;
-// Test runs are driven through a file, JC2_CMD, that is read as it grows: "key return 100", "pad a 100", "stick l 1 0 500", "trigger r 1 500" (times in ms), "mouse 10 0", "shot name", "size 1920 1080", "quit"
+static std::string shot_name; void look_start(); void look_tell();
+// Test runs are driven through a file, JC2_CMD, that is read as it grows: "key return 100", "pad a 100", "stick l 1 0 500", "trigger r 1 500" (times in ms), "mouse 10 0", "shot name", "size 1920 1080", "look 10 -5" (degrees right and up), "view" (logs the camera's angles), "quit"
 static void commands() {
     static FILE* f = getenv("JC2_CMD") ? fopen(getenv("JC2_CMD"), "r") : nullptr; static std::vector<std::pair<uint64_t, std::string>> ends; if (!f) return;
     auto set = [](const std::string& a, const std::string& b, float x, float y, bool on) {
@@ -46,7 +47,7 @@ static void commands() {
     while (fgets(line, sizeof line, f)) {
         char a[32] = "", b[64] = ""; float x = 100, y = 0, ms = 0; int n = sscanf(line, "%31s %63s %f %f %f", a, b, &x, &y, &ms); std::string c = a; if (n < 1) continue;
         rt_log("command: %.*s", (int)strcspn(line, "\r\n"), line);
-        if (c == "quit") q.push_back({0x10, 0, 0}); else if (c == "shot") shot_name = b; else if (c == "size") q.push_back({5, 0, (uint32_t)atoi(b) | (uint32_t)x << 16}); else if (c == "mouse") move(atoi(b), (int)x, 0);
+        if (c == "quit") q.push_back({0x10, 0, 0}); else if (c == "shot") shot_name = b; else if (c == "size") q.push_back({5, 0, (uint32_t)atoi(b) | (uint32_t)x << 16}); else if (c == "mouse") move(atoi(b), (int)x, 0); else if (c == "look") win_look(atof(b), n > 2 ? x : 0); else if (c == "view") look_tell();
         else { set(c, b, x, y, true); ends.push_back({t + (uint64_t)(c == "stick" ? ms : c == "trigger" ? y : x), c + " " + b}); }
     }
 }
@@ -62,7 +63,7 @@ static uint32_t wndproc; static const uint32_t HWND_ = 0x10001;
 F(RegisterClassExA) { wndproc = ld<uint32_t>(ARG(0) + 8); RET(1, 0xc001); }
 F(CreateWindowExA) {
     rt_log("window '%s' %dx%d", ARG(2) ? cs(ARG(2)) : "", (int)ARG(6), (int)ARG(7)); win_create(ARG(2) ? cs(ARG(2)) : "", rt_width, rt_height);
-    uint32_t c = g_alloc(48); memset(G(c), 0, 48); sto<uint32_t>(c, ARG(11)); if (wndproc) rt_call(s, wndproc, {HWND_, 1, 0, c}); g_free(c); RET(12, HWND_);
+    look_start(); uint32_t c = g_alloc(48); memset(G(c), 0, 48); sto<uint32_t>(c, ARG(11)); if (wndproc) rt_call(s, wndproc, {HWND_, 1, 0, c}); g_free(c); RET(12, HWND_);
 }
 F(PostMessageA) { win_message(ARG(1), ARG(2), ARG(3)); RET(4, 1); }
 F(SendMessageA) { uint32_t r = wndproc ? rt_call(s, wndproc, {HWND_, ARG(1), ARG(2), ARG(3)}) : 0; RET(4, r); }

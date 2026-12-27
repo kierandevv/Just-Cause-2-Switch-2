@@ -8,11 +8,14 @@
 #include <dirent.h>
 #include <errno.h>
 #include <malloc.h>
+#include <math.h>
 #include <mutex>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <switch.h>
@@ -152,12 +155,171 @@ bool plat_vk_surface(void* inst, void* out) {
     return !r;
 }
 
-// ---- controllers: Joy-Con pair, handheld or Pro Controller. Buttons go by position, as the game's Xbox layout has them ----
-static PadState ps; static HidVibrationDeviceHandle vib[3][2]; static uint32_t vib_ok;
+static PadState ps;
 uint64_t plat_ms() { return armTicksToNs(armGetSystemTick()) / 1000000; }
+// ---- turning the camera: motion sensor and Joy-Con 2 mouse ----
+// Settings are read at the first use, because main() sets them from jc2.ini
+static float number(const char* name, float d) { const char* e = getenv(name); char* end; float v = e ? strtof(e, &end) : d; return e && (end == e || !isfinite(v)) ? d : v; }
+static int choice(const char* name, std::initializer_list<const char*> words) {          // index of the word; the first is the default
+    const char* e = getenv(name); int k = 0; if (!e || !*e) return 0; for (const char* w : words) { if (!strcasecmp(e, w)) return k; k++; }
+    fprintf(stderr, "jc2.ini: %s = %s is unknown, using %s\n", name, e, *words.begin()); return 0;
+}
+struct Setup {
+    int position = choice("JC2_BUTTONS", {"labels", "position"}), gyro = choice("JC2_GYRO", {"always", "aim", "off"}), mouse = choice("JC2_MOUSE", {"on", "loose", "off"}), hand = choice("JC2_MOUSE_HAND", {"either", "left", "right"});
+    float gx = number("JC2_GYRO_YAW", 1.5f), gy = number("JC2_GYRO_PITCH", 1.5f), mx = number("JC2_MOUSE_YAW", .06f), my = number("JC2_MOUSE_PITCH", .06f);
+};
+static const Setup& setup() { static const Setup s; return s; }
+static void say(const char* f, ...) {                           // for the log: what happens to the input, at most 80 lines
+    static int left = 80; if (left <= 0) return; left--; va_list a; va_start(a, f); char b[1200]; vsnprintf(b, sizeof b, f, a); va_end(a); fprintf(stderr, "input: %s\n", b);
+}
+struct V3 { float x, y, z; };
+static V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+static V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+static V3 operator*(V3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+static float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static float len(V3 a) { return sqrtf(dot(a, a)); }
+static V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+static V3 least(V3 a, V3 b) { return {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)}; }
+static V3 most(V3 a, V3 b) { return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}; }
+
+// The six-axis sensor as hid reports it: x to the right, y away from the player over the shoulder buttons, z out of the front; angular velocity in turns
+// per second, right-handed; acceleration in g and pointing down, (0, 0, -1) for a controller that lies on its back. 200 samples a second, the last 16 are kept.
+struct Sensor {
+    const char* name; HidNpadIdType id; HidNpadStyleTag style; int index;
+    HidSixAxisSensorHandle h; bool ok; uint64_t last, read, heard, tried; bool primed, turning; float step;      // step: usual seconds between samples
+    V3 up, bias, cand, sum, wlo, whi, alo, ahi; bool has_cand; float still; int n;                                // up: against gravity, seen from the controller
+    float yaw, pitch, ratio_ours, ratio_theirs; bool told; HidDirectionState dir;
+    bool live(uint64_t t) const { return heard && t - heard < 300; }
+    // What the sensor shows at rest is taken off: two windows of a second in a row that hardly vary and agree (the way of nxnative, see THIRD-PARTY.md)
+    void rest(V3 w, V3 a, float dt) {
+        if (!n) wlo = whi = w, alo = ahi = a, sum = {}, still = 0;
+        wlo = least(wlo, w); whi = most(whi, w); alo = least(alo, a); ahi = most(ahi, a); sum = sum + w; n++; still += dt;
+        const float W = 1.5f / 360, A = .04f; V3 d = whi - wlo, e = ahi - alo;
+        if (std::max({d.x, d.y, d.z}) > W || std::max({e.x, e.y, e.z}) > A) { n = 0; has_cand = false; return; }
+        if (still < 1) return;
+        V3 m = sum * (1.f / n); n = 0; if (len(m) > 3.f / 360) { has_cand = false; return; }
+        if (len(m - bias) < .3f / 360) bias = bias + (m - bias) * .3f, has_cand = false; else if (has_cand && len(m - cand) < .3f / 360) bias = m, has_cand = false; else cand = m, has_cand = true;
+    }
+    void sample(const HidSixAxisSensorState& s, float dt, bool follows) {
+        V3 w{s.angular_velocity.x, s.angular_velocity.y, s.angular_velocity.z}, a{s.acceleration.x, s.acceleration.y, s.acceleration.z}; float g = len(a); if (!isfinite(len(w)) || !isfinite(g) || len(w) > 20) return;
+        if (!primed) { if (g < .5f || g > 1.5f) return; up = a * (-1 / g); primed = true; }
+        rest(w, a, dt); w = w - bias;
+        if (float r = len(w) * dt * 6.2831853f; r > 1e-7f) { V3 k = w * (-1 / len(w)); up = up * cosf(r) + cross(k, up) * sinf(r) + k * (dot(k, up) * (1 - cosf(r))); }      // the world turns the other way
+        if (g > .9f && g < 1.1f) up = up + (a * (-1 / g) - up) * std::min(1.f, 2 * dt);
+        up = up * (1 / std::max(len(up), 1e-6f));
+        // Yaw is the turn about the vertical, pitch the one about the controller's own left-to-right axis made level. Held overhead, facing down, "up" is the controller's upper edge.
+        V3 u = up.z >= 0 ? up : V3{up.x, hypotf(up.y, up.z), 0}, side = V3{1, 0, 0} - u * u.x; float n = len(side);
+        V3 d = w * 360; if (float v = len(d); v < 1.5f) d = d * (v / 1.5f);                 // slow trembling fades out, nothing is held back
+        yaw -= dot(d, u) * dt; if (n > .25f) pitch += dot(d, side) / n * std::min(1.f, (n - .25f) * 4) * dt;
+        if (follows && !told && len(w) > .05f) {                 // do turns per second agree with the orientation that the system works out itself?
+            float q = 0; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { float e = s.direction.direction[i][j] - dir.direction[i][j]; q += e * e; }
+            ratio_ours += len(w) * 360 * dt; ratio_theirs += 2 * asinf(std::min(1.f, sqrtf(q / 8))) * 57.29578f;
+            if (ratio_ours > 90) told = true, say("%s: the first turns are %.0f degrees by the angular velocity, %.0f by the system's orientation; sample a %.3f %.3f %.3f w %.4f %.4f %.4f, %.2f ms, up %.2f %.2f %.2f, offset %.2f %.2f %.2f degrees/s",
+                name, ratio_ours, ratio_theirs, a.x, a.y, a.z, s.angular_velocity.x, s.angular_velocity.y, s.angular_velocity.z, dt * 1000, up.x, up.y, up.z, bias.x * 360, bias.y * 360, bias.z * 360);
+        }
+        dir = s.direction;
+    }
+    void start(uint64_t t) {
+        static int tells = 12; tried = t; HidSixAxisSensorHandle two[2] = {}; Result e = hidGetSixAxisSensorHandles(two, style == HidNpadStyleTag_NpadJoyDual ? 2 : 1, id, style), f = 0;
+        if (R_SUCCEEDED(e)) h = two[index], f = hidStartSixAxisSensor(h); ok = R_SUCCEEDED(e) && R_SUCCEEDED(f); if (tells-- > 0) say("motion sensor, %s: handle %x, start %x", name, (unsigned)e, (unsigned)f);
+    }
+    void poll(uint64_t t) {                                      // all samples since the last call go into yaw and pitch
+        yaw = pitch = 0; if (!tried || (!live(t) && t - tried > 5000)) start(t); if (!ok) return;
+        HidSixAxisSensorState s[16]; if (!hidGetSixAxisSensorStates(h, s, 1) || !(s[0].attributes & HidSixAxisSensorAttribute_IsConnected)) { primed = false; return; }
+        const uint64_t before = read; read = t; if (s[0].sampling_number == last) return; heard = t;
+        uint64_t gap = s[0].sampling_number - last; if (s[0].sampling_number < last || t - before > 250) gap = 1, primed = false, n = 0;      // new or long unread: begins here
+        size_t have = gap > 1 ? hidGetSixAxisSensorStates(h, s, std::min<uint64_t>(gap, 16)) : 1; if (!have) return;
+        uint64_t from = last; if (gap == 1 && !primed) from = s[0].sampling_number - 1; if (step <= 0) step = .005f;
+        for (size_t k = have; k-- > 0;) {
+            if (s[k].sampling_number <= from) continue; uint64_t lost = s[k].sampling_number - from; from = s[k].sampling_number;
+            float dt = s[k].delta_time * 1e-9f; if (lost == 1 && dt >= .001f && dt <= .02f) step += (dt - step) * .1f;
+            dt = dt >= .001f && dt <= .1f ? dt : step; sample(s[k], std::max(dt, std::min<uint64_t>(lost, 20) * step * (lost > 1)), lost == 1);      // a sample that was missed turned like the next one
+        }
+        last = from;
+    }
+};
+static Sensor sensors[4] = {{"console with Joy-Con", HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld, 0}, {"left Joy-Con", HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual, 0}, {"right Joy-Con", HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual, 1}, {"Pro Controller", HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey, 0}};
+
+// The Joy-Con 2's mouse sensor through libounce's Nmouse. Bit 1 of a sample's flags says that the sensor sees a surface. Only the movement counts; the
+// pointer that the system moves along is put back to the middle before it meets an edge.
+static s32 area_w = 3840, area_h = 2160; static bool mouse_buttons;
+struct Mouse {
+    const char* name; HidNmouseHandle h; bool there, known, tracked, off_centre; uint64_t last, heard, seen, until, centred; float up_for = 1e6f, settle; int futile, dumps; u32 flags, held; uint64_t dumped;
+    float odd; bool told; struct { uint64_t since; long x, y, lost_x, lost_y; int n, lost, jumps, centres; } use;                   // of the present use, for the log
+    bool on(uint64_t t) const { return t < until; }
+    void poll(uint64_t t, bool edge, float& yaw, float& pitch) {   // edge: the Joy-Con stands on its long side
+        held = 0; HidNmouseStateWithDelta s[16]; size_t n = 0; if (!there || R_FAILED(hidGetNmouseStatesWithDelta(h, s, 16, &n))) n = 0;
+        n = std::min<size_t>(n, 16); if (n && (!known || s[0].sampling_number < last)) known = true, last = s[0].sampling_number, up_for = 1e6f, heard = t;      // begins here
+        long x = 0, y = 0;
+        for (size_t k = n; k-- > 0;) if (s[k].sampling_number > last) {
+            auto& q = s[k]; last = q.sampling_number; heard = t; float ms = std::clamp(q.delta_time * 1e-6f, 1.f, 20.f); tracked = q.flags & 2; use.n++;
+            if (q.flags != flags) { static int tells = 12; if (tells-- > 0) say("mouse, %s: flags %x -> %x", name, flags, q.flags); flags = q.flags; }
+            if (!tracked) { up_for += ms; use.lost++; use.lost_x += q.delta_x; use.lost_y += q.delta_y; continue; }
+            if (up_for > 60) settle = 30; up_for = 0; if (settle > 0) { settle -= ms; continue; }       // the first moments on the table are no movement of the hand; short gaps while sliding are normal
+            if (abs(q.delta_x) > area_w / 8 || abs(q.delta_y) > area_h / 4) { use.jumps++; continue; }    // half a metre in a tenth of a second: the pointer was moved, not the Joy-Con
+            if (!edge) { odd += ms; continue; } odd = 0; x += q.delta_x; y += q.delta_y; seen = t;
+        }
+        if (n && t - heard > 200) tracked = false; if (!n || t - heard > 200) up_for = 1e6f, known = known && n;
+        if (odd > 1500 && !told) told = true, say("mouse, %s: sees a surface but does not stand on its edge, so it is not used (JC2_MOUSE = loose leaves this check out)", name);
+        const bool was = on(t);
+        if (seen == t) until = t + 700; else if (edge && seen && t - seen < 5000 && was) until = std::max(until, t + 300);      // lifted to be set down elsewhere: still a mouse
+        if (on(t) && !was) use = {t}; if (!on(t)) { if (use.since) end(t); return; }
+        use.x += x; use.y += y; const float scale = 3840.f / area_w; yaw += x * scale * setup().mx; pitch -= y * scale * setup().my;
+        if (mouse_buttons && n && t - heard < 100) held = s[0].buttons & 3;
+        if (labs(x) + labs(y) > 8 && dumps < 3 && n >= 6 && (!dumped || t - dumped > 5000)) {
+            char b[900]; int at = 0; for (size_t k = 6; k-- > 0;) at += snprintf(b + at, sizeof b - at, " [%llu %.1fms at %d,%d by %d,%d wheel %d ? %x buttons %x flags %x]", (unsigned long long)s[k].sampling_number, s[k].delta_time * 1e-6, s[k].x, s[k].y, s[k].delta_x, s[k].delta_y, s[k].wheel_delta_y, s[k].unk_x24, s[k].buttons, s[k].flags);
+            dumps++; dumped = t; say("mouse, %s, area %dx%d:%s", name, s[0].width, s[0].height, b);
+        }
+        if (!n) return; const bool out = s[0].x < area_w / 8 || s[0].x > area_w * 7 / 8 || s[0].y < area_h / 8 || s[0].y > area_h * 7 / 8; if (!out) off_centre = false, futile = 0;
+        if (out && futile < 5 && t - centred > 50) {
+            if (off_centre) futile++; off_centre = true; centred = t; Result e = hidSetNmousePointerPosition(h, area_w / 2, area_h / 2); use.centres++;
+            static int tells = 2; if (R_FAILED(e)) futile = 5; if (tells-- > 0 || futile == 5) say("mouse, %s: pointer at %d,%d put back to the middle: %x%s", name, s[0].x, s[0].y, (unsigned)e, futile == 5 ? "; this has no effect, so it is given up" : "");
+        }
+    }
+    void end(uint64_t t) {
+        static int tells = 10; if (use.n && tells-- > 0) say("mouse, %s: used for %.1f s, moved %ld,%ld in %d samples; %d without a surface (%ld,%ld), %d jumps left out, %d times put back to the middle", name, (t - use.since) / 1000., use.x, use.y, use.n, use.lost, use.lost_x, use.lost_y, use.jumps, use.centres);
+        use = {};
+    }
+};
+static Mouse mice[2] = {{"left Joy-Con"}, {"right Joy-Con"}};
+static bool mouse_start() {
+    Result e = 1; for (int k = 0; k < 2 && R_FAILED(e); k++) { if (k) area_w = 1920, area_h = 1080; e = hidInitializeNmouse(nullptr, 0, area_w, area_h, HidNmousePointerType_Default); say("mouse sensors, area %dx%d: %x", area_w, area_h, (unsigned)e); }
+    if (R_FAILED(e)) return false;
+    HidNmouseButtonConfigJoyLeftJcms l{{1, 2}}; HidNmouseButtonConfigJoyRightJcms r{{1, 2}};                      // L and R are the first mouse button, ZL and ZR the second
+    Result a = hidSetNmouseButtonConfigJoyLeftJcms(&l), b = hidSetNmouseButtonConfigJoyRightJcms(&r); mouse_buttons = R_SUCCEEDED(a) && R_SUCCEEDED(b); if (!mouse_buttons) say("mouse buttons: %x %x", (unsigned)a, (unsigned)b); return true;
+}
+// Turns the camera, and adds the shoulder buttons of a Joy-Con that is used as a mouse to b
+static void turn(uint64_t t, u64& b) {
+    const Setup& o = setup(); const bool want_mouse = o.mouse != 2, want_gyro = o.gyro != 2; if (!want_mouse && !want_gyro) return;
+    static bool first = true, have_mouse; if (first) { first = false; have_mouse = want_mouse && mouse_start(); if (want_gyro) hidInitializeTouchScreen(); }
+    const u32 st = hidGetNpadStyleSet(HidNpadIdType_No1); const bool pair = st & HidNpadStyleTag_NpadJoyDual; Sensor* s = nullptr;
+    if (pair) { sensors[1].poll(t); sensors[2].poll(t); s = &sensors[sensors[2].live(t) || !sensors[1].live(t) ? 2 : 1]; }
+    else if (st & HidNpadStyleTag_NpadFullKey) (s = &sensors[3])->poll(t);
+    else if (padIsHandheld(&ps)) (s = &sensors[0])->poll(t);
+    float yaw = 0, pitch = 0; bool mousing = false;
+    if (have_mouse) {
+        HidNmouseHandle h[2]; s32 n = 0; if (R_FAILED(hidGetNmouseHandles(h, 2, HidNpadIdType_No1, &n))) n = 0; bool found[2] = {};
+        for (int k = 0; k < n && k < 2; k++) { u32 ty = 0; if (R_FAILED(hidGetNmouseTypeSet(h[k], &ty)) || !(ty & (HidNmouseType_JoyLeft | HidNmouseType_JoyRight))) continue; int side = !(ty & HidNmouseType_JoyLeft); if (o.hand && o.hand != side + 1) continue;
+            Mouse& m = mice[side]; found[side] = true; if (!m.there || m.h.handle != h[k].handle) { m.there = true; m.known = false; m.h = h[k]; say("mouse sensor of the %s: type %x, handle %llx", m.name, ty, (unsigned long long)h[k].handle); } }
+        for (int k = 0; k < 2; k++) { Mouse& m = mice[k]; if (!found[k]) m.there = false; const Sensor& g = sensors[1 + k]; m.poll(t, o.mouse == 1 || !pair || !g.live(t) || !g.primed || fabsf(g.up.x) > .7f, yaw, pitch); mousing |= m.on(t);
+            if (m.held & 1) b |= k ? HidNpadButton_R : HidNpadButton_L; if (m.held & 2) b |= k ? HidNpadButton_ZR : HidNpadButton_ZL; }
+        static uint64_t since; static bool told; if (!pair || n) since = 0; else if (!since) since = t; else if (!told && t - since > 5000) { told = true; HidNmouseHandle x{}; HidMouseState q{}; Result e = hidGetMergedNmouseHandle(&x); hidInitializeMouse(); svcSleepThread(20000000); size_t c = hidGetMouseStates(&q, 1);
+            say("a Joy-Con pair but no mouse sensor (Joy-Con of the first Switch have none); merged %x, plain mouse %d states, attributes %x", (unsigned)e, (int)c, q.attributes); }
+    }
+    static Sensor* was; if (s && s != was && s->live(t)) say("motion sensor in use: %s (styles %x)", (was = s)->name, st);
+    static bool mouse_was; if (mousing != mouse_was) { static int tells = 10; mouse_was = mousing; if (tells-- > 0) say(mousing ? "the Joy-Con is a mouse now" : "the Joy-Con is no mouse any more"); }
+    int play = -1;
+    if (s && !mousing && want_gyro && (s->yaw || s->pitch)) {
+        HidTouchScreenState touch; const bool pause = b & (HidNpadButton_AnySL | HidNpadButton_AnySR) || (padIsHandheld(&ps) && hidGetTouchScreenStates(&touch, 1) && touch.count > 0);
+        if (!pause) { play = win_play(); if (play == PLAY_AIM || (play == PLAY_FREE && !o.gyro)) yaw += s->yaw * o.gx, pitch += s->pitch * o.gy; }
+    }
+    if ((yaw || pitch) && (play < 0 ? win_play() : play) != PLAY_NO) win_look(yaw, pitch);
+}
+
+// ---- controllers: Joy-Con pair, handheld or Pro Controller ----
+static HidVibrationDeviceHandle vib[3][2]; static uint32_t vib_ok;
 uint8_t plat_key(const char*) { return 0; }
 std::string plat_key_name(uint8_t) { return ""; }
-static bool swap_ab() { static int v = -1; if (v < 0) { const char* e = getenv("JC2_SWAP_AB"); v = e && atoi(e); } return v; }
 void rt_quit(); void rt_docked(bool on);
 void plat_pump() {
     static bool first = true; static u64 last; static uint64_t flushed;
@@ -169,9 +331,11 @@ void plat_pump() {
     if (!appletMainLoop()) rt_quit();
     static int dock = -1; int now = plat_docked(); if (dock >= 0 && now != dock) rt_docked(now); dock = now;
     padUpdate(&ps); u64 b = padGetButtons(&ps); static Pad was; static bool there; Pad p{};
-    const u64 south = swap_ab() ? HidNpadButton_A : HidNpadButton_B, east = swap_ab() ? HidNpadButton_B : HidNpadButton_A, west = swap_ab() ? HidNpadButton_X : HidNpadButton_Y, north = swap_ab() ? HidNpadButton_Y : HidNpadButton_X;
+    turn(t, b);
+    // The game shows an Xbox pad's A, B, X, Y: by default the button with the same letter; by position A is the lower one, B the right, X the left, Y the upper
+    const bool pos = setup().position; const u64 ka = pos ? HidNpadButton_B : HidNpadButton_A, kb = pos ? HidNpadButton_A : HidNpadButton_B, kx = pos ? HidNpadButton_Y : HidNpadButton_X, ky = pos ? HidNpadButton_X : HidNpadButton_Y;
     const struct { u64 from; uint16_t to; } M[] = {{HidNpadButton_Up, 1}, {HidNpadButton_Down, 2}, {HidNpadButton_Left, 4}, {HidNpadButton_Right, 8}, {HidNpadButton_Plus, 16}, {HidNpadButton_Minus, 32}, {HidNpadButton_StickL, 64},
-        {HidNpadButton_StickR, 128}, {HidNpadButton_L, 256}, {HidNpadButton_R, 512}, {south, 0x1000}, {east, 0x2000}, {west, 0x4000}, {north, 0x8000}};
+        {HidNpadButton_StickR, 128}, {HidNpadButton_L, 256}, {HidNpadButton_R, 512}, {ka, 0x1000}, {kb, 0x2000}, {kx, 0x4000}, {ky, 0x8000}};
     for (auto& x : M) if (b & x.from) p.buttons |= x.to;
     p.lt = b & HidNpadButton_ZL ? 255 : 0; p.rt = b & HidNpadButton_ZR ? 255 : 0;
     HidAnalogStickState l = padGetStickPos(&ps, 0), r = padGetStickPos(&ps, 1); auto c = [](s32 v) { return (int16_t)std::clamp(v, -32767, 32767); };

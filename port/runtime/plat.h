@@ -20,6 +20,11 @@ void win_move(int x, int y, int z);
 void win_release();                                          // the window lost the keyboard
 void win_pad(const Pad& p, bool present);
 
+// implemented in look.cpp: turning the camera by an exact angle (motion sensor, Joy-Con 2 mouse) instead of by a stick's speed
+enum { PLAY_NO, PLAY_FREE, PLAY_AIM };                       // menu, map, film or loading; in play; in play and aiming
+int win_play();                                              // which of these the game is in now; any thread
+void win_look(float yaw, float pitch);                       // degrees to turn, right and up positive; adds up until the game takes it; any thread
+
 // Sound: a queue of samples that plays by itself. bits: 8, 16 or 32; flt: 32-bit float samples
 struct Sound;
 Sound* snd_open(uint32_t rate, uint32_t chans, uint32_t bits, bool flt, bool silent);      // null: no device
