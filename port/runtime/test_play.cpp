@@ -12,7 +12,7 @@
 static const uint32_t WORLD = 0x118fb24, STATE = 0x11958c4, VEHICLES = 0x1191918, OBJECTS = 0x1191720, MISSIONS = 0x11919fc, ICONS = 0x1190c6c, GAME = 0x118fb30, WEAPONS = 0x11917f4, HEAT = 0x1191710, CLOCK = 0x1191154, VIEW = 0x11919f4, EMPTY = 0xe1fe9c;
 static std::mutex m; static std::deque<std::string> todo;
 bool play_command(const char* line) {                         // from commands() in window.cpp; false: not one of these
-    static const char* const names[] = {"event", "time", "remove", "launch", "beside", "tp", "warp", "pos", "types", "spawn", "tour", "missions", "mission", "quest", "icons", "objectives", "weapon", "fight", "grenades", "money", "heat", "state", "dump", "peek", "poke"};
+    static const char* const names[] = {"event", "time", "remove", "launch", "beside", "tp", "warp", "pos", "types", "spawn", "tour", "missions", "mission", "quest", "race", "guns", "icons", "objectives", "weapon", "fight", "grenades", "money", "heat", "state", "dump", "peek", "poke"};
     char a[32] = ""; sscanf(line, "%31s", a); for (auto n : names) if (!strcmp(a, n)) { std::string l = line; while (l.size() && (uint8_t)l.back() <= 32) l.pop_back(); std::lock_guard g(m); todo.push_back(l); return true; } return false;
 }
 
@@ -84,7 +84,8 @@ static void go_on(Cpu& s) {
     else if (phase == 1) { if (waits.empty()) { if (made.empty()) tour.pop_front(), next(0, 0); else later("shot " + shot + "_0"), next(2, 1200); } }
     else if (phase == 2) { static const float side[] = {-1.1f, 1.1f, 0, -1.9f, 0, 1.9f}, up[] = {0.2f, 0.2f, 2.2f, 0.2f, 4, 0.2f}; if (tries == 6) { rt_log("play: tour: %s: could not be entered", shot.c_str()); next(6, 0); } else beside(s, side[tries], up[tries]), tries++, next(3, 1500); }
     else if (phase == 3) { if (!riding()) later("shot " + shot + "_try" + std::to_string(tries)), later("pad y 200"); next(4, 2800); }
-    else if (phase == 4) { if (!riding()) next(2, 0); else { memcpy(from, now, 12); later("shot " + shot + "_1"); later(air ? "trigger r 1 5000" : "trigger r 1 3000"); later("pad rb 1000"); next(5, air ? 5000 : 3000); } }
+    else if (phase == 4) { if (!riding()) next(2, 0); else { memcpy(from, now, 12); later("shot " + shot + "_1"); later(air ? "trigger r 1 5000" : "trigger r 1 3000"); later("pad rb 2500"); next(7, 700); return; } }
+    else if (phase == 7) { { later("shot " + shot + "_gun"); next(5, air ? 5000 : 3000); } }
     else if (phase == 5) { rt_log("play: tour: %s: entered at try %d, moved %.0f m, %.0f m up, health %.0f", shot.c_str(), tries, hypotf(now[0] - from[0], now[2] - from[2]), now[1] - from[1], f(rico() + 0xe8)); later("shot " + shot + "_2"); later("pad y 200"); next(6, 2500); }
     else { if (phase == 6 && riding()) rt_log("play: tour: %s: was not left", shot.c_str()); while (!made.empty()) drop(s, made.back()), made.pop_back(); tour.pop_front(); next(0, 800); if (tour.empty()) rt_log("play: tour: end"); }
 }
@@ -129,15 +130,19 @@ static void warp(Cpu& s, float x, float y, float z) {          // with a loading
     slot(s, u(WORLD), 0x20, {mat, 0, 0, 1}); on(s, 0x6a9560, g + 0x24, {q}); on(s, 0x81a1a0, q); for (int v : {0x19, 0x1a, 0x1b, 0x1e}) sto<uint8_t>(k, v), on(s, 0x634950, g + 0x24, {k}); g_free(q); g_free(k); g_free(mat);
 }
 
-// quest NAME...: goes through whole missions: to the one who gives it, start, then to each objective in turn, which is completed there by its event, to the end
-static std::deque<std::string> quests; static int qphase, qdone, idle_; static uint64_t qwhen, qsince; static uint32_t money0, chaos0; static std::string goal;
+// quest NAME... (-NAME: without moving to its objectives): goes through whole missions: to the one who gives it, start, then to each objective in turn, which is completed there by its event, to the end
+static std::deque<std::string> quests; static int qphase, qdone, idle_; static uint64_t qwhen, qsince; static uint32_t money0, chaos0; static std::string goal; static bool stay; static int again;
 static void quest(Cpu& s) {
+    if (!quests.empty()) if (uint32_t w = u(WORLD)) for (uint32_t p = u(w + 0x10); p < u(w + 0x14); p += 4) if (uint32_t h = u(p) - 0xf0 + 0xe8; f(h) > 0 && f(h) < 400) sto<float>(h, 400);      // nobody dies: a mission fails with those it is about
+    static uint64_t safe; if (!quests.empty() && plat_ms() > safe) { safe = plat_ms() + 700; event(s, "ply.makeinvulnerable"); if (f(rico() + 0xe8) > 0) sto<float>(rico() + 0xe8, 400); }      // a mission's scenes make the player vulnerable again
     if (quests.empty() || plat_ms() < qwhen) return; uint64_t t = plat_ms(); auto next = [&](int p, int ms) { qphase = p; qwhen = t + ms; }; const std::string nm = quests.front(); uint32_t o = mission_named(nm.c_str()), p = player();
     auto end = [&](const char* how) {
         int all = 0, done = 0; for (uint32_t q = u(o + 0xb0); q && q < u(o + 0xb4); q += 4) all++, done += ld<uint8_t>(u(q) + 0x21);
         rt_log("play: quest %s: %s after %d s; %d objectives completed here, %d of %d marked; valid %d active %d done %d, money %+d, chaos %+d, health %.0f", nm.c_str(), how, (int)(t - qsince) / 1000, qdone, done, all, ld<uint8_t>(o + 0xe0), ld<uint8_t>(o + 0xe1), ld<uint8_t>(o + 0xe2), u(p + 0x3d0) - money0, u(p + 0x3d4) - chaos0, f(rico() + 0xe8));
-        later("shot " + nm + "_end"); if (ld<uint8_t>(o + 0xe1) && !ld<uint8_t>(o + 0xe2)) event(s, "msy.mission.forceabort"); quests.pop_front(); next(0, 6000); if (quests.empty()) rt_log("play: quest: end");
+        later("shot " + nm + "_end"); if (ld<uint8_t>(o + 0xe1) && !ld<uint8_t>(o + 0xe2)) event(s, "msy.mission.forceabort"); next(6, 15000);
     };
+    if (qphase == 6) { later("shot " + nm + "_after"); state(s); quests.pop_front(); next(0, 2000); if (quests.empty()) rt_log("play: quest: end"); return; }
+    if (u(STATE) != 3 && t - qsince < 300000 && qphase) { next(qphase, 1000); return; }      // a loading screen or a menu
     if (!o) { rt_log("play: quest: no mission %s", nm.c_str()); quests.pop_front(); return; }
     float at[3]; const float* r = (float*)G(rico() + MATRIX + 48); auto far = [&] { return hypotf(at[0] - r[0], at[2] - r[2]); };
     if (qphase == 0) { qsince = t; qdone = idle_ = 0; money0 = u(p + 0x3d0); chaos0 = u(p + 0x3d4); if (icon(hashed(s, nm + "Emp"), at) || icon(hashed(s, nm), at)) { rt_log("play: quest %s: begins at %.0f %.0f %.0f", nm.c_str(), at[0], at[1], at[2]); if (far() > 100) warp(s, at[0], at[1] + 1.5f, at[2]); } next(1, 9000); }
@@ -147,10 +152,36 @@ static void quest(Cpu& s) {
     else if (qphase == 3) {                                     // the next objective
         goal.clear(); for (uint32_t q = u(o + 0xb0); q && q < u(o + 0xb4); q += 4) { uint32_t j = u(q); if (ld<uint8_t>(j + 0x20) && !ld<uint8_t>(j + 0x21)) { goal = cs(j + 8); break; } }
         if (goal.empty()) { later("pad a 200"); if (++idle_ > 14) end("STUCK: no objective is active"); else next(3, 2000); return; } idle_ = 0;
-        bool known = icon(hashed(s, goal), at); rt_log("play: quest %s: objective %s, %s %.0f m away", nm.c_str(), goal.c_str(), known ? "" : "no place,", known ? far() : 0.f); if (known && far() > 400) warp(s, at[0], at[1] + 1.5f, at[2]), next(4, 10000); else { if (known && far() > 5) { at[1] += 1.5f; place(s, at); } next(4, 3500); }
+        bool known = !stay && icon(hashed(s, goal), at); rt_log("play: quest %s: objective %s, %s %.0f m away", nm.c_str(), goal.c_str(), known ? "" : "no place,", known ? far() : 0.f); if (known && far() > 400) warp(s, at[0], at[1] + 1.5f, at[2]), next(4, 10000); else { if (known && far() > 5) { at[1] += 1.5f; place(s, at); } next(4, 3500); }
     }
-    else if (qphase == 4) { later("shot " + goal); later("pad a 200"); next(5, 700); }
+    else if (qphase == 4 && !stay && again < 3 && icon(hashed(s, goal), at) && far() > 300) { again++; rt_log("play: quest %s: still %.0f m away", nm.c_str(), far()); warp(s, at[0], at[1] + 1.5f, at[2]); next(4, 9000); }      // a scene came in between
+    else if (qphase == 4) { again = 0; later("shot " + goal); later("pad a 200"); next(5, 700); }
     else if (qphase == 5) { event(s, ("msy." + goal + ".complete").c_str()); qdone++; next(3, 3500); }
+}
+
+// race NAME SECONDS VEHICLE: starts a race and is carried in a vehicle from one mark on the map to the next, over whatever is in between
+static std::string race_name, race_car; static uint64_t race_end, race_next, race_told; static int race_at, race_marks; static float mark[3];
+static void race(Cpu& s) {
+    uint64_t t = plat_ms(); if (race_name.empty() || t < race_next) return; uint32_t o = mission_named(race_name.c_str()), p = player(), g = u(ICONS); float at[3];
+    if (!o) { rt_log("play: race: no mission %s", race_name.c_str()); race_name.clear(); return; }
+    auto next = [&](int n, int ms) { race_at = n; race_next = t + ms; };
+    if (race_at == 0) { if (icon(hashed(s, race_name + "Emp"), at) || icon(hashed(s, race_name), at)) warp(s, at[0], at[1] + 1.5f, at[2]); next(1, 10000); return; }
+    if (race_at == 1) { money0 = u(p + 0x3d0); chaos0 = u(p + 0x3d4); on(s, 0x705e90, o, {1}); slot(s, o, 0x18); race_marks = 0; mark[0] = 0; next(2, 5000); return; }
+    bool done = ld<uint8_t>(o + 0xe2), over = done || !ld<uint8_t>(o + 0xe1) || t > race_end;
+    if (over) { rt_log("play: race %s: %s, %d marks reached, money %+d, chaos %+d", race_name.c_str(), done ? "COMPLETED" : t > race_end ? "out of time" : "no longer active", race_marks, u(p + 0x3d0) - money0, u(p + 0x3d4) - chaos0); later("shot " + race_name + "_end"); race_name.clear(); return; }
+    uint32_t q = u(g + 0x48); while (q && q < u(g + 0x4c) && !f(u(q) + 0x10)) q += 4;
+    if (!q || q >= u(g + 0x4c)) { next(race_at, 500); return; }
+    for (uint32_t k = q; k < u(g + 0x4c); k += 4) if (u(u(k) + 0x30) == 0x2c && f(u(k) + 0x10)) { q = k; break; }      // the start
+    memcpy(at, G(u(q) + 0x10), 12);
+    if (race_at == 2) { at[0] += 12; at[1] += 1; place(s, at); next(3, 2500); return; }
+    if (race_at == 3) { later("spawn " + race_car + " 9"); next(4, 5000); return; }
+    if (race_at == 4) { later("beside -1.1 0.2"); next(5, 1500); return; }
+    if (race_at == 5) { later("pad y 200"); later("shot " + race_name + "_start"); next(6, 4500); return; }
+    uint32_t v = riding(); if (!v) { rt_log("play: race %s: not in the vehicle", race_name.c_str()); next(4, 1000); return; }
+    const float* r = (float*)G(rico() + MATRIX + 48); float x = at[0] - r[0], z = at[2] - r[2], d = hypotf(x, z), y = at[1] + 1 - r[1] + (d > 60 ? 25 : d * 0.3f);
+    if (hypotf(at[0] - mark[0], at[2] - mark[2]) > 1) { memcpy(mark, at, 12); if (race_marks++ % 5 == 1) later("shot " + race_name + "_" + std::to_string(race_marks)); }
+    if (t - race_told > 5000) race_told = t, rt_log("play: race %s: mark %d is %.0f m away, %d on the map, at %.0f %.0f %.0f", race_name.c_str(), race_marks, d, (u(g + 0x4c) - q) / 4, r[0], r[1], r[2]);
+    uint32_t vel = zeroed(16); float k = std::min(45.f, 8 + d) / std::max(d, 1.f); sto<float>(vel, x * k); sto<float>(vel + 4, std::max(-20.f, std::min(20.f, y * 1.5f))); sto<float>(vel + 8, z * k); slot(s, v, 0xa8, {vel}); g_free(vel); race_next = t + 30;
 }
 
 // ---- commands ----
@@ -160,9 +191,9 @@ static void run(Cpu& s, const std::string& line) {
     else if (c == "time") { sto<float>(u(CLOCK) + 0x20, atof(b)); on(s, 0x903ae0, u(CLOCK)); }
     else if (c == "remove") { for (; !made.empty(); made.pop_back()) drop(s, made.back()); }
     else if (c == "beside" && !made.empty()) beside(s, n > 1 ? atof(b) : -2.5f, n > 2 ? x : 0.3f);
-    else if (c == "launch" && !made.empty()) {                 // launch SPEED UP: puts the last vehicle made that much higher, on its wheels, flying forward
-        uint32_t v = made.back().v, mat = zeroed(64), vel = zeroed(16); slot(s, v + 4, 0x48, {mat}); float k = atof(b), fx = -f(mat + 32), fz = -f(mat + 40), l = hypotf(fx, fz); fx /= l; fz /= l; sto<float>(mat + 52, f(mat + 52) + x);
-        sto<float>(vel, fx * k); sto<float>(vel + 8, fz * k); slot(s, v + 4, 0x40, {mat}); slot(s, v, 0xa8, {vel}); g_free(mat); g_free(vel);
+    else if (c == "launch" && !made.empty()) {                 // launch SPEED UP: throws the last vehicle made forward and up, in metres a second
+        uint32_t v = made.back().v, mat = zeroed(64), vel = zeroed(16); slot(s, v + 4, 0x48, {mat}); float k = atof(b), fx = -f(mat + 32), fz = -f(mat + 40), l = hypotf(fx, fz); fx /= l; fz /= l; 
+        sto<float>(vel, fx * k); sto<float>(vel + 4, x); sto<float>(vel + 8, fz * k); slot(s, v, 0xa8, {vel}); g_free(mat); g_free(vel);
     }
     else if (c == "tour") { tour_types(b, (int)x, n > 3 ? (int)y : 1); }
     else if (c == "pos") { if (uint32_t r = rico()) rt_log("play: player at %.1f %.1f %.1f, health %.2f, state %d", f(r + MATRIX + 48), f(r + MATRIX + 52), f(r + MATRIX + 56), f(r + 0xe8), u(STATE)); }
@@ -179,7 +210,16 @@ static void run(Cpu& s, const std::string& line) {
         uint32_t o = mission_named(b); if (!o) { rt_log("play: no mission %s", b); return; } char w[64] = ""; sscanf(line.c_str(), "%*s %*s %63s", w);
         rt_log("play: mission %s kind %d, valid %d active %d done %d, loaded %d%s%s", b, u(o + 0xec), ld<uint8_t>(o + 0xe0), ld<uint8_t>(o + 0xe1), ld<uint8_t>(o + 0xe2), ld<uint8_t>(o + 0x95), *w ? ", now " : "", w); if (!strcmp(w, "start")) on(s, 0x705e90, o, {1}), slot(s, o, 0x18); else if (*w) event(s, ("msy." + std::string(b) + "." + w).c_str());
     }
-    else if (c == "quest") { for (const char* p = line.c_str() + 5; *p;) { while (*p == ' ') p++; const char* e = p; while (*e && *e != ' ') e++; if (e > p) quests.push_back({p, e}); p = e; } }
+    else if (c == "quest") { for (const char* p = line.c_str() + 5; *p;) { while (*p == ' ') p++; const char* e = p; while (*e && *e != ' ') e++; if (e > p) { if (*p == '-') stay = true, p++; quests.push_back({p, e}); } p = e; } }
+    else if (c == "race") { char w[96] = ""; sscanf(line.c_str(), "%*s %*s %*s %95s", w); race_car = *w ? w : "lave\\lave.v002_sport.ee"; race_name = b, race_end = plat_ms() + 1000 * (n > 2 ? (int)x : 90), race_next = 0, race_at = 0; }
+    else if (c == "guns") {                                     // guns N [BACK]: lists the fixed guns there are now and stands behind the one numbered N
+        uint32_t end = g_alloc(16), mat = zeroed(64); g_free(end); int k = 0;
+        for (uint32_t p = 0x1200000; p < end; p += 4) if (u(p) == 0xeb4154 && u(p + 4) == 0xe32834) {
+            slot(s, p + 4, 0x48, {mat}); rt_log("play: gun %d is %x at %.0f %.0f %.0f", k, p, f(mat + 48), f(mat + 52), f(mat + 56));
+            if (n > 1 && k == atoi(b)) { float back = n > 2 ? x : 1.2f, m2[3] = {f(mat + 48) + f(mat + 32) * back, f(mat + 52) + 0.3f, f(mat + 56) + f(mat + 40) * back}; place(s, m2); } k++;
+        }
+        g_free(mat); rt_log("play: %d fixed guns", k);
+    }
     else if (c == "icons") { uint32_t g = u(ICONS); for (uint32_t p = u(g + 0x48); p && p < u(g + 0x4c); p += 4) { uint32_t o = u(p); rt_log("play: icon of %08x at %.0f %.0f %.0f, flags %x", u(o + 0x1c), f(o + 0x10), f(o + 0x14), f(o + 0x18), u(o + 0x30)); } }
     else if (c == "objectives") {                               // objectives NAME [next]: lists them; next: completes the ones that are active
         uint32_t o = mission_named(b); if (!o) { rt_log("play: no mission %s", b); return; } bool next = strstr(line.c_str(), " next"); std::vector<std::string> go;
@@ -198,6 +238,6 @@ static void run(Cpu& s, const std::string& line) {
 }
 void play_tick(Cpu& s) {                                       // once a frame, from PeekMessage
     static const bool any = getenv("JC2_CMD"); if (!any) return; static bool busy; if (busy) return;
-    std::deque<std::string> now; { std::lock_guard l(m); now.swap(todo); } if (now.empty() && waits.empty() && tour.empty() && quests.empty() && plat_ms() > fight_end) return;
-    busy = true; Cpu keep = s; for (auto& l : now) run(s, l); if (in_play()) vehicles(s), go_on(s), quest(s), fight(s); uint32_t sp = s.esp; s = keep; if (sp != keep.esp) rt_log("play: the stack moved"); busy = false;
+    std::deque<std::string> now; { std::lock_guard l(m); now.swap(todo); } if (now.empty() && waits.empty() && tour.empty() && quests.empty() && race_name.empty() && plat_ms() > fight_end) return;
+    busy = true; Cpu keep = s; for (auto& l : now) run(s, l); if (in_play()) vehicles(s), go_on(s), quest(s), race(s), fight(s); uint32_t sp = s.esp; s = keep; if (sp != keep.esp) rt_log("play: the stack moved"); busy = false;
 }
