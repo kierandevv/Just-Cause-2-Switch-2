@@ -107,11 +107,13 @@ the system. `LOG=1` shows its log, and single parts can be named.
 
 ## Not proven
 
-On a Switch 2 the game was played for two longer sessions, docked and handheld, with sound and saving working (27 December 2026). The log of the
-second shows 60 frames per second handheld and 59 docked on average, 51 and 49 in the slowest 300 frames. Changed since and not yet confirmed on the
-console (the first build with all of it ended at its first picture; the foreseen pipelines, with their further threads, are off since, and a start that
-fails leaves out the motion sensor, mouse and newer ways of drawing the next time, then the saved graphics data too; three builds ended while loading or in the menu, most likely because the motion sensor's code used the register that holds the game's memory; fixed since, but not yet tried): the buttons by letter, the motion sensor, the Joy-Con 2 mouse, the cheaper passes and barriers in `gfx.cpp`, the foreseen pipelines and the
-quicker change of size. On the PC the camera's exact turns were measured on foot, aiming, in freefall and under the parachute, not in vehicles or at mounted guns.
+On a Switch 2 the game was played for three longer sessions, docked and handheld, with sound and saving working (27 December 2026). In the third, of
+12 minutes, the buttons by letter, the motion sensor and the Joy-Con 2 mouse worked. Its log shows 60 frames per second on average in play in both
+modes, and 0.2 to 0.3% of the frames took longer than 25 ms; nearly half of those waited for a pipeline that was not in the list. Three builds before
+it ended while loading or in the menu, almost certainly because the motion sensor's code used the register that holds the game's memory. The foreseen
+pipelines, which cover the shaders of all 49 noticeable waits of that session, are off and have not run on the console since that was mended. A start
+that fails leaves out the motion sensor, the mouse and the newer ways of drawing the next time, and then the saved graphics data too.
+On the PC the camera's exact turns were measured on foot, aiming, in freefall and under the parachute, not in vehicles or at mounted guns.
 Rumble, sleep and long sessions are not reported on. Ordinary scenes have a quarter to half as many draws. Missions beyond the first, gunfights, vehicles and
 the DLC items in play are untested as well.
 
