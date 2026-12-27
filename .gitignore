@@ -1,0 +1,20 @@
+# Derived from the player's own copy of the game: never commit
+/out/
+/build/
+*.exe
+*.dll
+*.arc
+*.tab
+*.fsb
+*.fev
+*.bik
+*.shader_bundle
+*.nro
+*.log
+__pycache__/
+*.elf
+*.dxbc
+*.sav
+*.bin
+*.blz
+*.flz
