@@ -561,7 +561,7 @@ static VkPipeline make_pipe(const PipeDesc& p) {                // on any thread
     static bool verbose = getenv("JC2_STATES"); if (verbose && df) rt_log("pipeline: depth format %d, bias %g clamp %g slope %g, cull %d, clamp %d, compare %d, write %d, colors %u, ps %d", df, rs.depthBiasConstantFactor, rs.depthBiasClamp, rs.depthBiasSlopeFactor, rs.cullMode, rs.depthClampEnable, ds.depthCompareOp, ds.depthWriteEnable, n, ps != nullptr);
     VkPipeline r; VK(vkCreateGraphicsPipelines(dev, vk_cache, 1, &pi, 0, &r)); return r;
 }
-static void run_pipe(std::unique_lock<std::mutex>& l, Pipe* p) { p->state = Pipe::MAKING; l.unlock(); static std::atomic<uint32_t> nth; rt_mark("making pipeline", ++nth); VkPipeline v = make_pipe(p->d); rt_mark("made pipeline", nth); l.lock(); p->p = v; p->state = Pipe::DONE; pipe_cv.notify_all(); }
+static void run_pipe(std::unique_lock<std::mutex>& l, Pipe* p) { p->state = Pipe::MAKING; l.unlock(); const uint32_t who = (uint32_t)(p->d.vs ^ p->d.ps); rt_mark("making the pipeline of shaders", who); VkPipeline v = make_pipe(p->d); rt_mark("made the pipeline of shaders", who); l.lock(); p->p = v; p->state = Pipe::DONE; pipe_cv.notify_all(); }
 static uint32_t stalls; static double stall_ms, stall_all;                 // pipelines a draw had to wait for
 static bool later(Pipe* a, Pipe* b) { return a->order > b->order; }                                                   // to_make is a heap
 static VkPipeline pipeline(const PipeDesc& d) {

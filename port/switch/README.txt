@@ -25,8 +25,9 @@ SETTINGS   jc2.ini has one line of graphics options for handheld and one for doc
 SAVES      are in user/ (Documents and cloud). Copy that folder to keep them safe. Do not remove it when you update the program.
 UPDATE     replace jc2.nro, jc2.ini and known.bin (graphics programs to prepare in advance), and delete pipelines.bin if there is one next to
            jc2.nro. Leave the folder user as it is.
-CRASH      if the game ends by itself within two minutes, start it again: it then leaves out the motion sensor and mouse, and the time after that
-           also the newer ways of drawing. To have everything back, delete user/starts.txt. Please keep jc2.log and the folder logs.
+CRASH      if the game ends by itself within two minutes, start it again: it then leaves out the motion sensor, the mouse and the newer ways of
+           drawing, and the time after that also the graphics data that earlier play has saved (it stutters more then). To have everything
+           back, delete user/starts.txt. Please keep jc2.log, user/trace.log and the folder logs.
 
 RESOLUTION The game starts at 1920x1080 handheld and 2560x1440 docked. When the graphics chip cannot finish 60 frames per second it
            goes down in steps, to 1280x720 and 1600x900 at the lowest, and back up when there is room; you may see a short hitch.

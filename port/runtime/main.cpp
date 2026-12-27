@@ -87,6 +87,7 @@ static void watch() {
 }
 // The recorder (JC2_RECORD): every few milliseconds what all threads are in goes to a file of 128 blocks, the oldest of which is replaced. The
 // Switch 2 can end a program that faults without telling it, so that the log just stops; tools/trace.py shows the last blocks.
+static std::atomic<bool> recording{true};
 struct Mark { std::atomic<const char*> at; std::atomic<uint32_t> n, times; }; static Mark marks[64]; static std::atomic<uint32_t> marks_n;
 void rt_mark(const char* what, uint32_t n) {
     static thread_local Mark* mine; if (!mine) mine = &marks[std::min(marks_n++, 63u)];
@@ -100,7 +101,7 @@ static void record(const std::string& file) {
         fsync(fd);
 #endif
         auto from = std::chrono::steady_clock::now(); auto name = [](uint32_t k) { return k ? host[k - 1].first.c_str() : "-"; };
-        for (uint32_t seq = 0;; seq++) {
+        for (uint32_t seq = 0; recording; seq++) {
             double at = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count(); char b[400]; snprintf(b, sizeof b, "#%u %.4f\n", seq, at); t = b;
             for (uint32_t k = 0, n = std::min<uint32_t>(marks_n, 64); k < n; k++) if (const char* w = marks[k].at) { snprintf(b, sizeof b, "%u: %s %u, %u times\n", k, w, marks[k].n.load(), marks[k].times.load()); t += b; }
             if (threads_m.try_lock()) {
@@ -113,9 +114,14 @@ static void record(const std::string& file) {
     }, 1 << 20);
 }
 // Starts that ended before two minutes of play are counted. Each further start leaves out one suspect, so that a few of them tell what is at fault.
-static std::string starts_file; static int starts_all, starts_bad, starts_less;      // starts_less: how much of what is new is left out, see main
-static void starts_save() { if (FILE* f = starts_file.empty() ? nullptr : fopen(starts_file.c_str(), "w")) { fprintf(f, "%d %d 5 %d\n", starts_all, starts_bad, starts_less); fclose(f); } }
-static void starts_good() { static std::atomic<bool> once; if (!once.exchange(true)) starts_bad = 0, starts_save(); }
+static std::string starts_file; static int starts_all, starts_bad, starts_less; static std::string starts_proven = "-";      // starts_less: what is left out, see main; starts_proven: the build that last ran well
+static const char* const BUILD = __TIME__; static const int STARTS = 6;      // STARTS: raised when what is left out changes, which begins afresh
+static void starts_save() { if (FILE* f = starts_file.empty() ? nullptr : fopen(starts_file.c_str(), "w")) { fprintf(f, "%d %d %d %d %s\n", starts_all, starts_bad, STARTS, starts_less, starts_proven.c_str()); fflush(f);
+#ifdef __SWITCH2__
+    fsync(fileno(f));
+#endif
+    fclose(f); } }
+static void starts_good() { static std::atomic<bool> once; if (!once.exchange(true)) { starts_bad = 0; starts_proven = BUILD; starts_save(); const char* e = getenv("JC2_RECORD"); if (!e || atoi(e) < 2) recording = false; } }
 void rt_left(int code) { if (!code) starts_good(); }           // the player left through the menu
 void rt_die(Cpu& s, const char* why) {
     static std::mutex m; m.lock();
@@ -436,7 +442,7 @@ static void start_options() {                                 // JC2_ARGS for th
 #ifdef __SWITCH2__
 int main(int, char** argv) {                                  // jc2.nro, jc2.ini, game/ and user/ share a folder
     std::string dir = argv && argv[0] ? argv[0] : "sdmc:/switch/jc2/jc2.nro"; dir = dir.substr(0, dir.rfind('/'));
-    os_mkdir((dir + "/logs").c_str()); os_mkdir((dir + "/user").c_str()); starts_file = dir + "/user/starts.txt"; if (FILE* f = fopen(starts_file.c_str(), "r")) { int list = 0; if (fscanf(f, "%d %d %d %d", &starts_all, &starts_bad, &list, &starts_less) < 2) starts_all = starts_bad = 0; if (list != 5) starts_bad = starts_less = 0; fclose(f); }      // 4: the list of things left out below
+    os_mkdir((dir + "/logs").c_str()); os_mkdir((dir + "/user").c_str()); starts_file = dir + "/user/starts.txt"; if (FILE* f = fopen(starts_file.c_str(), "r")) { int list = 0; char b[32] = "-"; if (fscanf(f, "%d %d %d %d %31s", &starts_all, &starts_bad, &list, &starts_less, b) < 2) starts_all = starts_bad = 0; if (list != STARTS) starts_bad = starts_less = 0; else starts_proven = b; fclose(f); }
     for (auto [from, to] : {std::pair<const char*, const char*>{"/jc2.log", "_log.txt"}, {"/user/trace.log", "_trace.txt"}}) { std::string t = dir + "/logs/" + std::to_string(starts_all % 10) + to; unlink(t.c_str()); rename((dir + from).c_str(), t.c_str()); }      // those of the last ten starts are kept
     freopen((dir + "/jc2.log").c_str(), "w", stderr); setvbuf(stderr, nullptr, _IOFBF, 1 << 16); os_log_file((dir + "/jc2.log").c_str());
     std::set_terminate([] { try { if (auto e = std::current_exception()) std::rethrow_exception(e); } catch (const std::exception& e) { fprintf(stderr, "exception: %s\n", e.what()); } catch (...) {} abort(); });
@@ -445,12 +451,16 @@ int main(int, char** argv) {                                  // jc2.nro, jc2.in
     setenv("JC2_RECORD", "0", 1); setenv("JC2_ISOLATE", "0", 1); setenv("JC2_PIPELINES", (dir + "/known.bin").c_str(), 1);      // unless jc2.ini says otherwise
     for (auto& v : ini) if (!v.first.compare(0, 4, "JC2_")) setenv(v.first.c_str(), v.second.c_str(), 1);
     os_mkdir(rt_user.c_str()); options[0] = ini["handheld"]; options[1] = ini["docked"]; ad.mode = plat_docked(); start_options();
-    // A start that ended within two minutes without being closed: from then on without the motion sensor and mouse, and after another such one without the
-    // newer ways of drawing too. What was left out stays so until user/starts.txt is removed
+    // After a start that ended within two minutes without being closed: from then on without the motion sensor, the mouse and the newer ways of drawing, and
+    // after another such one without what earlier play has saved for the graphics too (the list of pipelines and the driver's cache). So two starts tell
+    // whether the program or the saved data is at fault. What was left out stays so until user/starts.txt is removed
     if (starts_bad) starts_less = std::min(starts_less + 1, 2);
-    if (starts_less) setenv("JC2_GYRO", "off", 1), setenv("JC2_MOUSE", "off", 1), rt_log("an earlier start ended early: this one is without motion sensor and mouse%s", starts_less > 1 ? " and without the newer ways of drawing" : "");
-    if (starts_less > 1) for (const char* k : {"JC2_ZCULL", "JC2_EXACT", "JC2_MERGE", "JC2_FORESEEN"}) setenv(k, "0", 1);
+    if (starts_less) setenv("JC2_GYRO", "off", 1), setenv("JC2_MOUSE", "off", 1), rt_log("an earlier start ended early: this one is without motion sensor, mouse and the newer ways of drawing%s", starts_less > 1 ? ", and without saved pipelines and the driver's cache" : "");
+    if (starts_less) for (const char* k : {"JC2_ZCULL", "JC2_EXACT", "JC2_MERGE", "JC2_FORESEEN"}) setenv(k, "0", 1);
     if (const char* e = getenv("JC2_FORESEEN"); e && atoi(e)) setenv("JC2_FORESEEN", (dir + "/foreseen.bin").c_str(), 1); else unsetenv("JC2_FORESEEN");
+    if (starts_less > 1) setenv("JC2_NOMAKERS", "1", 1), setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
+    if (starts_proven != BUILD && !atoi(getenv("JC2_RECORD"))) setenv("JC2_RECORD", "1", 1);      // until this build has run well once
+    rt_log("start %d, %d before it ended early, recorder %s", starts_all, starts_bad, getenv("JC2_RECORD"));
     const int isolate = atoi(getenv("JC2_ISOLATE")); if (starts_bad && isolate) setenv("JC2_STEPS", "1", 1), setenv("NVK_DEBUG", "errors", 1), rt_log("%d starts ended early: each graphics step is logged", starts_bad);
     if (starts_bad && isolate > 1) {
         // Ruled out by earlier starts: sound, pipelines in the background, further cores, the size of memory blocks, texture contents, the driver's way of copying and compression

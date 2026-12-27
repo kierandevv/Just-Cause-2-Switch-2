@@ -169,12 +169,13 @@ struct Setup {
     float gx = number("JC2_GYRO_YAW", 1.5f), gy = number("JC2_GYRO_PITCH", 1.5f), mx = number("JC2_MOUSE_YAW", .06f), my = number("JC2_MOUSE_PITCH", .06f);
 };
 static const Setup& setup() { static const Setup s; return s; }
+void rt_mark(const char*, uint32_t = 0);
 static uint64_t first_ms() { static const uint64_t t = plat_ms(); return t; }
 static void say(const char* f, ...) {                           // for the log: what happens to the input, at most 80 lines
     static int left = 100; const uint64_t first = first_ms(); if (left <= 0) return; left--; va_list a; va_start(a, f); char b[1200]; vsnprintf(b, sizeof b, f, a); va_end(a); fprintf(stderr, "input: %s\n", b); if (plat_ms() - first < 20000) fflush(stderr), fsync(fileno(stderr));      // while it starts each line is on the card at once
 }
 // For finding what ends a start: the first times each step is told before it is taken
-static int early = 3; static void step(const char* what) { if (early > 0) say("next: %s", what); }
+static int early = 3; static void step(const char* what) { rt_mark(what); if (early > 0) say("next: %s", what); }
 struct V3 { float x, y, z; };
 static V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 static V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -353,7 +354,6 @@ void plat_rumble(uint16_t low, uint16_t high) {
     int k = padIsHandheld(&ps) ? 2 : st & HidNpadStyleTag_NpadFullKey ? 0 : 1; if (vib_ok >> k & 1) hidSendVibrationValues(vib[k], two, 2);
 }
 
-void rt_mark(const char*, uint32_t);
 // ---- sound: every stream is converted to 48 kHz stereo when it is put, and mixed by one thread ----
 struct Sound {
     static const uint32_t N = 1 << 16; int16_t ring[N][2]; std::atomic<uint64_t> w{0}, r{0};       // sample pairs
