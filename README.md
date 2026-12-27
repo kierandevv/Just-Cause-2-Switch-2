@@ -19,7 +19,7 @@ not tested. See [known limits](#known-limits).
 
 ## What you need
 
-- **The game:** *Just Cause 2 - Complete Edition* from **GOG**. Other versions, such as the one from Steam, do not work.
+- **The game:** *Just Cause 2 - Complete Edition* from **GOG**. Other versions do not work, see [Which version of the game](#which-version-of-the-game).
 - **For the console:** a Switch 2 that can already run homebrew, and about 6 GB free on its SD card. How to get there is not covered here.
 - **A Windows PC** with a graphics card for Vulkan 1.3 and about 9 GB free, and on it:
   1. [Git for Windows](https://git-scm.com/) and [Python](https://www.python.org/) 3.9 or newer, then:
@@ -33,6 +33,20 @@ not tested. See [known limits](#known-limits).
   3. Only for the console: [devkitPro](https://devkitpro.org/wiki/Getting_Started) in `C:\devkitPro` with *Switch development*, and then the packages for
      the Switch 2 (libounce and OunceVK) from [ounce-devkit](https://github.com/ouncebrew/ounce-devkit): download it, open devkitPro's MSYS2 window
      (`C:\devkitPro\msys2\msys2_shell.bat`), go to its folder and enter `sh install.sh`.
+
+## Which version of the game
+
+Only the GOG version works. That a copy has no DRM is not enough: the translation and several fixes count on code and data being at exact places in GOG's
+program, and in another build they can be elsewhere.
+
+| Version | Works? |
+|---|---|
+| GOG, *Complete Edition* | Yes |
+| Steam | No: its program is a different one and tied to Steam |
+| Any other copy | Only if the four files below are identical to GOG's; a modified or cracked program is not |
+
+`build.py` compares `JustCause2.exe`, `fmodex.dll`, `fmod_event.dll` and `PathEngine.dll` with GOG's and stops if one differs. With `--check` it only looks and
+builds nothing.
 
 ## Build
 
