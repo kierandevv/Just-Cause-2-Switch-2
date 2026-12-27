@@ -63,8 +63,10 @@ for a while first and then run `build.py` again, the console gets what was met t
 
 ## Known limits
 
-- Missions beyond the first, gunfights, most vehicles and the DLC items have not been tried in play.
-- One of about 35 runs on Windows froze after six minutes. The likely cause is mended, but that is not proven.
+- Later missions, gunfights, vehicles and the DLC items were gone through by script on Windows, not by hand and not on the console. Most races were only started.
+- That shadows and the other options change on docking was tested on Windows only.
+- One of about 35 runs on Windows froze after six minutes. A fault that causes such a freeze was found, reproduced and fixed; that it was the cause of that run is likely, not proven.
+- DLC items unlock in the black market with the first chaos you cause, as in the original game.
 
 More is in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), with how it all works. If something goes wrong, open an issue with `jc2.log`, and for a crash also
 `user/trace.log`. Do not attach the program or any file of the game.

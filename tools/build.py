@@ -80,15 +80,15 @@ def main():
     if a.check:
         return
     py, out = sys.executable, ROOT / 'out'
-    newest = max((ROOT / 'tools' / f).stat().st_mtime for f in ('discover.py', 'recomp.py', 'lift.py', 'pe.py'))
+    made_by = hashlib.sha256(b''.join((ROOT / 'tools' / f).read_bytes() for f in ('discover.py', 'recomp.py', 'lift.py', 'pe.py'))).hexdigest()      # a newer translator does it anew
     for name, base, shards, _ in PARTS:
         dll = '' if base is None else name[:-4].lower()                       # the runtime knows them in small letters
         found, done = out / ('functions_%s.json' % dll if dll else 'functions.json'), out / ('done_%s' % (dll or 'exe'))
-        if done.exists() and found.exists() and done.stat().st_mtime > newest:
+        if done.exists() and found.exists() and done.read_text() == made_by:
             continue
         run('%s: finding the functions' % name, py, 'tools/discover.py', game / name, '--out', found, *(['--base', hex(base)] if dll else []))
         run('%s: translating to C++' % name, py, 'tools/recomp.py', game / name, '--shards', shards, *(['--dll', dll] if dll else []))
-        done.touch()
+        done.write_text(made_by)
     sh, jobs = MSYS2 / 'usr/bin/sh.exe', os.environ.get('JOBS', str(max(2, (os.cpu_count() or 4) * 3 // 4)))
     env = dict(JOBS=jobs, MSYS2='/' + MSYS2.as_posix().replace(':', '', 1), MSYSTEM='UCRT64', PATH=str(MSYS2 / 'usr/bin') + os.pathsep + os.environ['PATH'])
     run('compiling the Windows version', sh, 'tools/build_pc.sh', **env)

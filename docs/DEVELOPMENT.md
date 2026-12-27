@@ -38,7 +38,13 @@ without a shader compiler, `JC2_SHOTOUT=1` takes the screenshots after scaling t
 options `/width` and `/height` say.
 
 Loops in which the game waits for another thread (`waits` in `recomp.py`) read memory anew each time and give up the processor. If
-no picture comes for 20 seconds, the log lists what each thread is in; `out/functions.json` has the addresses.
+no picture comes for 20 seconds, the log lists what each thread is in; `out/functions.json` has the addresses. `JC2_SHAKE=1..10` disturbs the
+threads' timing on purpose, `JC2_WAITS=1` counts the real waits each minute, and `python tools/loops.py <jc2.exe or jc2.elf>` looks for endless loops in the
+compiled program (the three it calls endless in the Windows version end on their second pass).
+
+Commands for test runs that act on the game (`JC2_CMD`) are explained at the top of `test_dlc.cpp` (`dlc buy`, `dlc state`, `dlc set`, ...) and in
+`test_play.cpp` (`warp`, `spawn`, `tour`, `weapon`, `fight`, `quest`, `race`, `state`, ...). `tools/dlc_info.py` lists what is in each DLC pack. `parachute.cpp`
+makes good two mistakes in the game: a bought parachute was neither saved nor put on again after loading.
 
 ## Sound and input
 
@@ -114,9 +120,15 @@ pipelines cover the shaders of all 49 noticeable waits of that session. With the
 and no such wait; but the third had none in its first two minutes either, so that they help is still to be shown by a longer one. A start
 that fails leaves out the motion sensor, the mouse and the newer ways of drawing the next time, and then the saved graphics data too.
 On the PC the camera's exact turns were measured on foot, aiming, in freefall and under the parachute, not in vehicles or at mounted guns.
-That all graphics options follow docking was tested on the PC only. Rumble, sleep and long sessions are not reported on. Ordinary scenes have a quarter to half as many draws. Missions beyond the first, gunfights, vehicles and
-the DLC items in play are untested as well.
+That all graphics options follow docking was tested on the PC only. Rumble, sleep and long sessions are not reported on. Ordinary scenes have a quarter to half as many draws. Missions beyond the first, gunfights,
+vehicles and the DLC items are untested on the console.
 
-One of about 35 runs on the PC froze after six minutes. The cause is inferred, not seen: the compiler had turned the game's wait loops into
-endless ones. That is mended and long runs since have not frozen, but a fault this rare may have another cause; then the log's list
-of threads will tell.
+By script on the PC, about 100 runs without a stop or crash: all 7 agency missions, 11 faction missions, 9 tasks and all 9 strongholds reach their end and pay
+out (the script completed the objectives with the game's own events), one race was finished, every vehicle type but two was entered (the jumbo
+jet's door was not found, `v054_sportbike` is not in the game's archives), and all 20 DLC packs load, work and are kept in a save; the game does not
+store vehicles.
+
+One of about 35 runs on the PC froze after six minutes. Its log does not tell where. The likely cause: when 70 or more bodies or
+contacts touch, the physics are solved on several threads, and the compiler had turned two of the loops that wait for them (`f_00b9cf70`, `f_00bc45c0`) into
+endless ones. With the limit lowered to 2 the old build froze there at once and the present one does not. 36 runs (4.2 hours) with disturbed timing did not freeze; the old
+build did not in 2.4 hours either, so long runs alone prove little.
