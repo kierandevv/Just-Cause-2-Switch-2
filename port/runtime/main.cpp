@@ -343,7 +343,8 @@ static void bind(uint32_t base) {
             if (uint32_t p = rt_data(nm)) { sto<uint32_t>(t, p); continue; }
             if (base == IMAGE && rt_has("wrap:" + nm)) { sto<uint32_t>(t, rt_proc("wrap:" + nm)); continue; }      // a host function in front of a DLL's
             if (auto x = exports.find(nm); x != exports.end()) { sto<uint32_t>(t, x->second); continue; }
-            missing += !rt_has(nm); sto<uint32_t>(t, rt_proc(nm));
+            if (!rt_has(nm)) { missing++; if (trace) rt_log("no import %s at %x", nm.c_str(), t); }
+            sto<uint32_t>(t, rt_proc(nm));
         }
     }
 }
