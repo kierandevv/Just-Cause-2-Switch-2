@@ -62,6 +62,13 @@ For finding faults and costs: `JC2_MERGE=0` gives each clear its own pass, `JC2_
 depth images as before, and `JC2_PASSES=n` lists every nth frame pass by pass with the GPU's time.
 `D3DX10GetImageInfoFromMemory` gives the same answers as Microsoft's library; the game relies on 16-bit textures being called RGBA8.
 
+All graphics options in `jc2.ini` follow docking at once. `dock.cpp` sets them in the game's own settings and asks its renderer for size, edge
+smoothing and v-sync, on the game's thread between two frames; it waits for loading screens and for files being written. The game's settings
+file keeps what the player chose in the menu. When edge smoothing differs between the modes, the other mode's pipelines are prepared too, after all others.
+To try it on the PC: `JC2_ARGS` holds the handheld options and `JC2_ARGS_DOCKED` the docked ones, `JC2_DOCKED=1` starts docked, and in a
+`JC2_CMD` file `dock 1` and `dock 0` change the mode and `options` logs the options, the player's own choices and the size. The log tells how long
+the longest frame of a change took.
+
 ## Speed
 
 On the Switch 2 the size the game draws at follows the GPU's time (`rt_gpu_time` in `main.cpp`, options in `jc2.ini`). To try it on
@@ -96,7 +103,6 @@ the system. `LOG=1` shows its log, and single parts can be named.
 - x87 math uses 64-bit doubles; MMX registers are separate from x87; `rcpps`/`rsqrtps` are more precise than on a CPU.
 - 3 functions contain overlapping code that discovery could not resolve; 2 `pop es` instructions stop the program.
 - Occlusion queries always answer "visible"; geometry shaders and stream output are missing.
-- Docking while playing changes only the resolution; the other graphics options change with the next start.
 
 ## What was tried on the console
 
@@ -108,7 +114,7 @@ pipelines cover the shaders of all 49 noticeable waits of that session. With the
 and no such wait; but the third had none in its first two minutes either, so that they help is still to be shown by a longer one. A start
 that fails leaves out the motion sensor, the mouse and the newer ways of drawing the next time, and then the saved graphics data too.
 On the PC the camera's exact turns were measured on foot, aiming, in freefall and under the parachute, not in vehicles or at mounted guns.
-Rumble, sleep and long sessions are not reported on. Ordinary scenes have a quarter to half as many draws. Missions beyond the first, gunfights, vehicles and
+That all graphics options follow docking was tested on the PC only. Rumble, sleep and long sessions are not reported on. Ordinary scenes have a quarter to half as many draws. Missions beyond the first, gunfights, vehicles and
 the DLC items in play are untested as well.
 
 One of about 35 runs on the PC froze after six minutes. The cause is inferred, not seen: the compiler had turned the game's wait loops into

@@ -10,6 +10,7 @@
 #include "rt.h"
 #include "os.h"
 #include "d3d10.h"
+#include "dock.h"
 #include <stdlib.h>
 uint32_t rt_width = 1280, rt_height = 720;
 // The one place that decides sizes. The game renders at rt_width x rt_height, which it is told is the screen's size: JC2_RENDER=WxH,
@@ -34,6 +35,7 @@ void gfx_sizes(uint32_t& w, uint32_t& h) {
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1
 #include <vma/vk_mem_alloc.h>
+#include <dirent.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -333,10 +335,14 @@ static VkShaderModule module(const std::vector<uint8_t>& code, ShaderInfo& sh) {
     std::vector<uint32_t> w; std::string e; if (!dxbc_to_spirv(code.data(), code.size(), sh, w, e)) return rt_log("gfx: shader not translated: %s", e.c_str()), VkShaderModule();
     VkShaderModuleCreateInfo i{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, 4 * w.size(), w.data()}; VkShaderModule m; VK(vkCreateShaderModule(dev, &i, 0, &m)); return m;
 }
+static Shader* shader_of(const std::vector<uint8_t>& code);
 static Shader* make_shader(D3dObj* o) {
     if (getenv("JC2_STATES")) { static std::atomic<int> n; if (FILE* f = fopen((rt_user + "/shader_" + std::to_string(n++) + ".dxbc").c_str(), "wb")) fwrite(o->code.data(), 1, o->code.size(), f), fclose(f); }     // for tools/shaders.py
-    uint64_t h = hash(o->code.data(), o->code.size()); { std::lock_guard l(pipe_mx); auto i = shaders.find(h); if (i != shaders.end()) return i->second; }
-    Shader* s = new Shader; s->code_hash = h; s->code = o->code; s->id = ++last_id; s->mod = module(s->code, s->sh); if (!s->mod) { delete s; return nullptr; }
+    return shader_of(o->code);
+}
+static Shader* shader_of(const std::vector<uint8_t>& code) {
+    uint64_t h = hash(code.data(), code.size()); { std::lock_guard l(pipe_mx); auto i = shaders.find(h); if (i != shaders.end()) return i->second; }
+    Shader* s = new Shader; s->code_hash = h; s->code = code; s->id = ++last_id; s->mod = module(s->code, s->sh); if (!s->mod) { delete s; return nullptr; }
     std::lock_guard l(pipe_mx); auto [i, fresh] = shaders.try_emplace(h, s); if (fresh) shader_ready(s); return i->second;
 }
 static uint32_t state_id(D3dObj* o) {
@@ -606,6 +612,7 @@ static void maker(bool saves, bool helps) {                     // a background 
         (void)n; save_file("/pipelines.bin", 1, d); rt_mark("saved the pipelines"); l.lock();
     }
 }
+static void early_shaders();
 static void start_pipelines() {
     std::vector<uint8_t> c = load_file(rt_user + "/vulkan_cache.bin", 0), d = load_file(rt_user + "/pipelines.bin", 1), more;
     const char* foreseen = getenv("JC2_FORESEEN");              // a list of pipelines that no run has needed yet (make_sd.py). jc2.ini turns it on
@@ -614,10 +621,31 @@ static void start_pipelines() {
     if (vkCreatePipelineCache(dev, &i, 0, &vk_cache) != VK_SUCCESS) { i.initialDataSize = 0; VK(vkCreatePipelineCache(dev, &i, 0, &vk_cache)); }
     std::lock_guard l(pipe_mx);
     for (size_t k = 0; k + sizeof(PipeDesc) <= d.size(); k += sizeof(PipeDesc)) { Pipe* p = new Pipe; p->order = k / sizeof(PipeDesc) + 1; memcpy(&p->d, &d[k], sizeof(PipeDesc)); if (!pipes.try_emplace(std::string((char*)&d[k], sizeof(PipeDesc)), p).second) { delete p; continue; } waiting.insert({p->d.vs, p}); if (p->d.ps) waiting.insert({p->d.ps, p}); }
+    // Docking may change the number of samples. The same pipelines for the other mode are prepared after all others, so that the change does not wait for them;
+    // of those with one sample only what draws colours with depth is the scene
+    if (int a = dock_samples(0), b = dock_samples(1); a && b && a != b) {
+        std::vector<PipeDesc> twins; for (auto& x : pipes) { const PipeDesc& t = x.second->d; for (auto [from, to] : {std::pair<int, int>{a, b}, {b, a}}) if ((int)t.samples == from && (from > 1 || (t.colors && t.depth_format))) twins.push_back(t), twins.back().samples = to; }
+        uint32_t n = 0; for (auto& t : twins) { Pipe* p = new Pipe{t}; p->order = 1000000; if (!pipes.try_emplace(std::string((char*)&t, sizeof t), p).second) { delete p; continue; } n++; waiting.insert({t.vs, p}); if (t.ps) waiting.insert({t.ps, p}); }
+        rt_log("gfx: the modes have %d and %d samples, %u more pipelines for docking", a, b, n);
+    }
     rt_log("gfx: %u pipelines known, %u KB of driver cache", (uint32_t)pipes.size(), (uint32_t)(c.size() >> 10));
     // the validation layer (1.4, MSYS2) corrupts the heap now and then when several threads make pipelines at once
     const uint32_t n = getenv("JC2_VALIDATE") ? 1 : getenv("JC2_NOMAKERS") ? 0 : std::clamp(os_cores() / 4, 1, 4), all = n && foreseen && !getenv("JC2_VALIDATE") ? std::max<uint32_t>(n, std::clamp(os_cores() / 2, 1, 4)) : n;
     for (uint32_t k = 0; k < all; k++) os_thread([k, n] { maker(k == 0, k >= n); }, STACK);
+    if (n) rt_thread(early_shaders);
+}
+// Some shaders the game makes only when an option is turned on: soft shading's, which are within the program, and those compiled from source. What known
+// pipelines need of them is made now, so that docking does not have to wait for it
+static void early_shaders() {
+    auto want = [](const uint8_t* p, size_t n) { std::vector<uint8_t> c(p, p + n); uint64_t h = hash(c.data(), n); { std::lock_guard l(pipe_mx); if (!waiting.count(h) || shaders.count(h)) return 0; } return shader_of(c) ? 1 : 0; };
+    int n = 0; const uint32_t lo = 0x401000, hi = lo + 10035200 - 32;                                 // the program's code
+    for (uint32_t a = lo; a < hi; a++) {
+        const uint8_t* p = (const uint8_t*)memchr(G(a), 'D', hi - a); if (!p) break; a += p - (const uint8_t*)G(a); if (memcmp(p, "DXBC", 4)) continue;
+        uint32_t size = ld<uint32_t>(a + 24); if (size > 32 && size < 200000 && size < hi - a) n += want(p, size);
+    }
+    if (DIR* d = opendir(rt_user.c_str())) { while (dirent* e = readdir(d)) if (!strncmp(e->d_name, "hlsl_", 5) && strstr(e->d_name, ".dxbc") && !strstr(e->d_name, ".tmp")) if (FILE* f = fopen((rt_user + "/" + e->d_name).c_str(), "rb")) {
+        std::vector<uint8_t> c; uint8_t b[4096]; for (size_t k; (k = fread(b, 1, sizeof b, f));) c.insert(c.end(), b, b + k); fclose(f); if (c.size() > 32 && !memcmp(c.data(), "DXBC", 4)) n += want(c.data(), c.size()); } closedir(d); }
+    rt_log("gfx: %d shaders made early", n);
 }
 
 // ---- descriptor sets: found by what they hold. Ids are never used twice, so a set with a destroyed view is just never found again ----

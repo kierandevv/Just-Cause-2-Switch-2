@@ -2,6 +2,7 @@
 #include "plat.h"
 #include <algorithm>
 #include <chrono>
+#include <stdlib.h>
 #ifdef __SWITCH2__
 #elif __has_include(<SDL3/SDL_vulkan.h>)
 #include <SDL3/SDL.h>
@@ -111,4 +112,7 @@ void plat_size(uint32_t& w, uint32_t& h) { w = 1280; h = 720; }
 void plat_resize(uint32_t, uint32_t) {}
 const char* plat_error() { return "no Vulkan loader"; }
 void* win_handle() { static int x; return &x; }
+#endif
+#ifndef __SWITCH2__
+bool plat_docked() { const char* e = getenv("JC2_DOCKED"); return e && atoi(e); }      // for testing
 #endif

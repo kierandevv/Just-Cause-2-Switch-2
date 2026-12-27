@@ -21,7 +21,7 @@ MOUSE      Take the Joy-Con 2 off, set one down on its long side on a table, as 
            If it does not react, try JC2_MOUSE = loose and keep jc2.log: the lines with "input:" tell what the sensors reported.
            An older jc2.ini works too: what is missing in it has the values named first here. JC2_SWAP_AB no longer means anything.
 SETTINGS   jc2.ini has one line of graphics options for handheld and one for docked, with an explanation. Docking or undocking while
-           you play changes the resolution at once; shadows, SSAO and edge smoothing change with the next start.
+           you play changes all of them at once, the resolution too; during a loading screen, as soon as it is over.
 SAVES      are in user/ (Documents and cloud). Copy that folder to keep them safe. Do not remove it when you update the program.
 UPDATE     replace jc2.nro, jc2.ini, known.bin and foreseen.bin (graphics programs to prepare in advance), and delete pipelines.bin if there is one next to
            jc2.nro. Leave the folder user as it is.

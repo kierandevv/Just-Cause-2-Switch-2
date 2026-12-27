@@ -1,6 +1,7 @@
 #include <chrono>
 // MSVCR80: C runtime functions over guest memory.
 #include "rt.h"
+#include "dock.h"
 #include "os.h"
 #include "guest_jump.h"
 #include <algorithm>
@@ -81,7 +82,7 @@ F(c_strncpy) { strncpy(cs(ARG(0)), cs(ARG(1)), ARG(2)); CRET(ARG(0)); } F(c_strn
 F(c_strcpy_s) { size_t n = strlen(cs(ARG(2))); if (n >= ARG(1)) { if (ARG(1)) *cs(ARG(0)) = 0; CRET(34); } memcpy(G(ARG(0)), G(ARG(2)), n + 1); CRET(0); }
 F(c_wcsncpy) { uint32_t d = ARG(0), a = ARG(1); bool end = false; for (uint32_t k = 0; k < ARG(2); k++) { uint16_t c = end ? 0 : ld<uint16_t>(a + 2 * k); end |= !c; sto<uint16_t>(d + 2 * k, c); } CRET(d); }
 F(c_strtok) { static thread_local char* save; char* r = strtok_r(ARG(0) ? cs(ARG(0)) : nullptr, cs(ARG(1)), &save); CRET(r ? (uint32_t)((uint64_t)r - JC2_BASE) : 0); }
-F(c_atoi) { CRET(atoi(cs(ARG(0)))); }
+F(c_atoi) { dock_args(ld<uint32_t>(s.esp)); CRET(atoi(cs(ARG(0)))); }
 F(c_strtoul) { char *b = cs(ARG(0)), *e; uint32_t v = (uint32_t)strtoul(b, &e, ARG(2)); if (ARG(1)) sto<uint32_t>(ARG(1), ARG(0) + (e - b)); CRET(v); }
 #define CT(n) F(c_##n) { CRET(n((uint8_t)ARG(0))); }
 CT(isspace) CT(isdigit) CT(ispunct) CT(isalpha) CT(isalnum) CT(isprint) CT(isxdigit) CT(isupper) CT(islower) CT(iscntrl) CT(tolower) CT(toupper)
