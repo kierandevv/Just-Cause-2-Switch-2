@@ -3,6 +3,8 @@
 #include "rt.h"
 #include "plat.h"
 #include <algorithm>
+#include <array>
+#include <algorithm>
 #include <deque>
 #include <math.h>
 #include <mutex>
@@ -104,6 +106,7 @@ static void state(Cpu&) {                                      // all a test wan
     for (int k = 0; k < 5; k++) if (uint32_t w = u(inv + 0x3c + 8 * k)) { snprintf(b, sizeof b, " %d:%s %d/%d", k, sstr(u(w + 0x224) + 0x9c).c_str(), u(w + 0x254), u(w + 0x1e8)); t += b; }
     int people = 0, near_ = 0, dead = 0; float x = f(r + MATRIX + 48), z = f(r + MATRIX + 56); uint32_t w = u(WORLD);
     for (uint32_t p = u(w + 0x10); p < u(w + 0x14); p += 4) { uint32_t c = u(p) - 0xf0; if (c == r) continue; people++; if (hypotf(f(c + MATRIX + 48) - x, f(c + MATRIX + 56) - z) < 60) { near_++; if (f(c + 0xe8) <= 0) dead++; } }
+    if (uint32_t g = u(MISSIONS)) rt_log("play: missions: current %s, progress shown %d, a save wanted %d", u(g + 0xd8) ? cs(u(g + 0xd8) + 0xbc) : "none", ld<uint8_t>(g + 0xdf), ld<uint8_t>(g + 0x454));
     uint32_t p = player(); rt_log("play: state: health %.0f, at %.0f %.0f %.0f, heat %.1f, money %d, chaos %d, people %d (near %d, dead %d), grenades %d %d, active slot %d, vehicle %x;%s", f(r + 0xe8), x, f(r + MATRIX + 52), z, f(u(HEAT) + 0x30), u(p + 0x3d0), u(p + 0x3d4), people, near_, dead, u(inv + 0xd4), u(inv + 0xd8), u(inv + 0x64), riding(), t.c_str());
 }
 // fight SECONDS: turns to the nearest living person again and again and fires what is in hand
@@ -160,27 +163,34 @@ static void quest(Cpu& s) {
 }
 
 // race NAME SECONDS VEHICLE: starts a race and is carried in a vehicle from one mark on the map to the next, over whatever is in between
-static std::string race_name, race_car; static uint64_t race_end, race_next, race_told; static int race_at, race_marks; static float mark[3];
+static std::string race_name, race_car; static uint64_t race_end, race_next, race_told; static int race_at, race_marks; static std::vector<std::array<float, 3>> course;
 static void race(Cpu& s) {
     uint64_t t = plat_ms(); if (race_name.empty() || t < race_next) return; uint32_t o = mission_named(race_name.c_str()), p = player(), g = u(ICONS); float at[3];
     if (!o) { rt_log("play: race: no mission %s", race_name.c_str()); race_name.clear(); return; }
     auto next = [&](int n, int ms) { race_at = n; race_next = t + ms; };
     if (race_at == 0) { if (icon(hashed(s, race_name + "Emp"), at) || icon(hashed(s, race_name), at)) warp(s, at[0], at[1] + 1.5f, at[2]); next(1, 10000); return; }
-    if (race_at == 1) { money0 = u(p + 0x3d0); chaos0 = u(p + 0x3d4); on(s, 0x705e90, o, {1}); slot(s, o, 0x18); race_marks = 0; mark[0] = 0; next(2, 5000); return; }
+    if (race_at == 1) { money0 = u(p + 0x3d0); chaos0 = u(p + 0x3d4); on(s, 0x705e90, o, {1}); slot(s, o, 0x18); race_marks = 0; next(2, 5000); return; }
     bool done = ld<uint8_t>(o + 0xe2), over = done || !ld<uint8_t>(o + 0xe1) || t > race_end;
-    if (over) { rt_log("play: race %s: %s, %d marks reached, money %+d, chaos %+d", race_name.c_str(), done ? "COMPLETED" : t > race_end ? "out of time" : "no longer active", race_marks, u(p + 0x3d0) - money0, u(p + 0x3d4) - chaos0); later("shot " + race_name + "_end"); race_name.clear(); return; }
-    uint32_t q = u(g + 0x48); while (q && q < u(g + 0x4c) && !f(u(q) + 0x10)) q += 4;
-    if (!q || q >= u(g + 0x4c)) { next(race_at, 500); return; }
-    for (uint32_t k = q; k < u(g + 0x4c); k += 4) if (u(u(k) + 0x30) == 0x2c && f(u(k) + 0x10)) { q = k; break; }      // the start
-    memcpy(at, G(u(q) + 0x10), 12);
+    if (over) { rt_log("play: race %s: %s, %d marks reached, money %+d, chaos %+d", race_name.c_str(), done || (int)(u(p + 0x3d0) - money0) >= 10000 ? "COMPLETED" : t > race_end ? "out of time" : "no longer active", race_marks, u(p + 0x3d0) - money0, u(p + 0x3d4) - chaos0); later("shot " + race_name + "_end"); race_name.clear(); return; }
+    std::vector<uint32_t> all; for (uint32_t k = u(g + 0x48); k && k < u(g + 0x4c); k += 4) if (f(u(k) + 0x10)) all.push_back(u(k));
+    const float* r = (float*)G(rico() + MATRIX + 48); auto from = [&](const float* a) { return hypotf(a[0] - r[0], a[2] - r[2]); };
+    if (race_at == 2) {                                         // most marks are the checkpoints
+        if (all.empty()) { next(2, 500); return; }
+        uint32_t kind = 0; size_t most = 0; for (uint32_t k : all) { size_t c = 0; for (uint32_t l : all) c += u(l + 8) == u(k + 8); if (c > most) most = c, kind = u(k + 8); }
+        course.clear(); for (uint32_t k : all) if (u(k + 8) == kind) course.push_back({f(k + 0x10), f(k + 0x14), f(k + 0x18)});
+        size_t first = 0; for (size_t k = 0; k < course.size(); k++) if (from(course[k].data()) < from(course[first].data())) first = k;      // the start is the nearest
+        rt_log("play: race %s: %d checkpoints, number %d of the list is the start, %.0f m away", race_name.c_str(), (int)course.size(), (int)first, from(course[first].data()));
+        if (first + 1 == course.size()) std::reverse(course.begin(), course.end()); else std::rotate(course.begin(), course.begin() + first, course.end());
+    }
+    memcpy(at, course[std::min<size_t>(race_marks, course.size() - 1)].data(), 12);
     if (race_at == 2) { at[0] += 12; at[1] += 1; place(s, at); next(3, 2500); return; }
     if (race_at == 3) { later("spawn " + race_car + " 9"); next(4, 5000); return; }
     if (race_at == 4) { later("beside -1.1 0.2"); next(5, 1500); return; }
     if (race_at == 5) { later("pad y 200"); later("shot " + race_name + "_start"); next(6, 4500); return; }
     uint32_t v = riding(); if (!v) { rt_log("play: race %s: not in the vehicle", race_name.c_str()); next(4, 1000); return; }
-    const float* r = (float*)G(rico() + MATRIX + 48); float x = at[0] - r[0], z = at[2] - r[2], d = hypotf(x, z), y = at[1] + 1 - r[1] + (d > 60 ? 25 : d * 0.3f);
-    if (hypotf(at[0] - mark[0], at[2] - mark[2]) > 1) { memcpy(mark, at, 12); if (race_marks++ % 5 == 1) later("shot " + race_name + "_" + std::to_string(race_marks)); }
-    if (t - race_told > 5000) race_told = t, rt_log("play: race %s: mark %d is %.0f m away, %d on the map, at %.0f %.0f %.0f", race_name.c_str(), race_marks, d, (u(g + 0x4c) - q) / 4, r[0], r[1], r[2]);
+    float x = at[0] - r[0], z = at[2] - r[2], d = hypotf(x, z), y = at[1] + 1 - r[1] + (d > 60 ? 25 : d * 0.3f);
+    if (race_marks < (int)course.size() - 1 && d < 2.5f && fabsf(at[1] - r[1]) < 2.5f) { if (race_marks++ % 5 == 1) later("shot " + race_name + "_" + std::to_string(race_marks)); }
+    if (t - race_told > 5000) race_told = t, rt_log("play: race %s: mark %d of %d is %.0f m away, at %.0f %.0f %.0f", race_name.c_str(), race_marks, (int)course.size(), d, r[0], r[1], r[2]);
     uint32_t vel = zeroed(16); float k = std::min(45.f, 8 + d) / std::max(d, 1.f); sto<float>(vel, x * k); sto<float>(vel + 4, std::max(-20.f, std::min(20.f, y * 1.5f))); sto<float>(vel + 8, z * k); slot(s, v, 0xa8, {vel}); g_free(vel); race_next = t + 30;
 }
 
