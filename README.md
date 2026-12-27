@@ -64,7 +64,6 @@ for a while first and then run `build.py` again, the console gets what was met t
 ## Known limits
 
 - Missions beyond the first, gunfights, most vehicles and the DLC items have not been tried in play.
-- Shadows, ambient occlusion and edge smoothing change with the next start, not when you dock.
 - One of about 35 runs on Windows froze after six minutes. The likely cause is mended, but that is not proven.
 
 More is in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), with how it all works. If something goes wrong, open an issue with `jc2.log`, and for a crash also
