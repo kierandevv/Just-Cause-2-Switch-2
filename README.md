@@ -1,132 +1,81 @@
-# JC2SW2
+# Just Cause 2 for Switch 2
 
-Runs the player's own PC copy of Just Cause 2 (the GOG version) as natively recompiled code on Windows and Switch 2.
-This project contains no game files; everything derived from the game goes to `out/`, which git ignores.
+Turns **your own** PC copy of Just Cause 2 into a program that runs natively on the Nintendo Switch 2, and on Windows. The game's code is
+translated ahead of time (a static recompilation) and its Direct3D 10 graphics are carried out with Vulkan: no emulator, no streaming.
 
-**Status, Windows:** the game plays from the title screen through the intro into the first mission: the jump, the landing, the climb
-into the base with the grappling hook and the first guard, with sound, gamepad, saves and all DLC listed. **Switch 2:** the game plays, docked and handheld, with sound
-and saving (a 30-minute session on 27 December 2026). See "Not proven" below. The game has no video files; its scenes are drawn live.
-`port/runtime/ghost.cpp` stands in for GOG's `ghost_api.dll`; achievements and cloud saves are kept in the user folder.
+> **There is no game here, and no ready-made program to download.** What you build contains the game's own code and files, so it can only be
+> made from a copy you own, on your own computer. Please do not share the result, and do not ask for it in the issues.
 
-## Build and run (Windows)
+## What works
 
-Needs Python 3 with `capstone` (and `unicorn` for the test), Git Bash, a GPU with Vulkan 1.3, and MSYS2 in `C:\msys64` with
-the ucrt64 packages for gcc, make, pkgconf, SDL3, Vulkan headers, Vulkan Memory Allocator and SPIR-V headers.
+- Docked and handheld at 60 frames per second on average, with a resolution that follows the graphics chip: up to 2560x1440 docked and 1920x1080 handheld
+- Sound, saves, and docking or undocking while you play. All DLC is included and listed by the game
+- Buttons that match the letters on the screen
+- Motion control of the camera, and the Joy-Con 2 as a mouse
+- Graphics options for docked and handheld in a text file, `jc2.ini`
 
-    python tools/discover.py "<game>/JustCause2.exe"     # find the functions      -> out/functions.json
-    python tools/recomp.py "<game>/JustCause2.exe"       # translate them to C++   -> out/recomp/
-    # the game's own DLLs go the same way: <name> <base> <shards> = fmodex 0x40000 24, PathEngine 0x200000 12, fmod_event 0x2b0000 8
-    python tools/discover.py "<game>/<name>.dll" --base <base> --out out/functions_<name>.json
-    python tools/recomp.py "<game>/<name>.dll" --dll <name> --shards <shards>
-    sh tools/build_pc.sh                                 # compile                 -> build/win/jc2.exe
-    build/win/jc2.exe "<game>" build/user                # add -trace to log every system call (slow)
+It was played for about an hour in all on one Switch 2, in the open world and the first mission. Later missions, long sessions, rumble and sleep mode are
+not tested. See [known limits](#known-limits).
 
-The same script builds the Linux version when run in WSL. What differs between systems is in `port/runtime/os.cpp`.
+## What you need
 
-Then for the Switch 2, with devkitPro's devkitA64 and the ouncebrew packages libounce and ouncevk:
+- **The game:** *Just Cause 2 - Complete Edition* from **GOG**. Other versions, such as the one from Steam, do not work.
+- **For the console:** a Switch 2 that can already run homebrew, and about 6 GB free on its SD card. How to get there is not covered here.
+- **A Windows PC** with a graphics card for Vulkan 1.3 and about 9 GB free, and on it:
+  1. [Git for Windows](https://git-scm.com/) and [Python](https://www.python.org/) 3.9 or newer, then:
 
-    sh tools/build_switch.sh                             # -> build/switch/jc2.nro
-    python tools/make_sd.py "<game>"                     # -> build/sd/switch: copy this folder to the SD card
+         python -m pip install capstone pillow
 
-`port/switch/README.txt` (on the card) has the steps on the console, `port/switch/jc2.ini` the graphics options for handheld and
-docked. `python tools/crash.py jc2.log` names the functions in a crash report; keep the `jc2.elf` that belongs to the `jc2.nro`.
+  2. [MSYS2](https://www.msys2.org/) in its usual place, `C:\msys64`. In its *UCRT64* window:
 
-The game folder is only read. Saves and other writes go to the second folder.
+         pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,make,pkgconf,sdl3,vulkan-headers,vulkan-memory-allocator,spirv-headers}
 
-Environment variables: `JC2_ARGS` holds the game's own options (`/h` lists them: `/width=1920 /height=1080 /widthFS=1920
-/heightFS=1080 /msaa=2 /shadows=2 /ssao=1 ...`), `JC2_OUTPUT=WxH` sets the size of the window when it differs, `JC2_NOVSYNC=1` lets it
-run freely, `JC2_PROF=<file>` records a profile for `tools/prof.py`, `JC2_SHOT=n` saves every nth frame to the user folder, `JC2_HIDDEN=1` hides the window,
-`JC2_VALIDATE=1` turns on Vulkan's validation layer (2: with its information messages; needs `VK_LAYER_PATH=C:\msys64\ucrt64\bin`),
-`JC2_STATES=1` logs graphics states and saves the shaders for `tools/shaders.py`, `JC2_DUMP=1` saves the game's memory for
-`tools/peek.py`, `JC2_WAVE=1` records the sound to `audio_*.raw`, and `JC2_CMD=<file>` plays the commands added to a file
-(`pad a 200`, `size 1920 1080`, `key return 100`, `stick l 0 1 500`, `shot name`; see `window.cpp`). For finding faults:
-`JC2_GFXTHREAD=0` draws on the game's own thread, `JC2_PLAIN=1` does without optional Vulkan features, `JC2_NOHLSL=1` acts like a system
-without a shader compiler, `JC2_SHOTOUT=1` takes the screenshots after scaling to the window. The picture's size is what the game's
-options `/width` and `/height` say.
+  3. Only for the console: [devkitPro](https://devkitpro.org/wiki/Getting_Started) in `C:\devkitPro` with *Switch development*, and then the packages for
+     the Switch 2 (libounce and OunceVK) from [ounce-devkit](https://github.com/ouncebrew/ounce-devkit): download it, open devkitPro's MSYS2 window
+     (`C:\devkitPro\msys2\msys2_shell.bat`), go to its folder and enter `sh install.sh`.
 
-Loops in which the game waits for another thread (`waits` in `recomp.py`) read memory anew each time and give up the processor. If
-no picture comes for 20 seconds, the log lists what each thread is in; `out/functions.json` has the addresses.
+## Build
 
-## Sound and input
+Download the source of the [latest release](https://github.com/kierandevv/Just-Cause-2-Switch-2/releases) or clone this repository, into a folder without
+spaces in its path. In that folder:
 
-`audio.cpp` plays FMOD's output (waveOut). `fmodex.dll` is UPX-packed: its own unpacker runs, recompiled, at start-up.
-`window.cpp` presents keyboard and mouse as DirectInput devices and gamepads as XInput ones. What it and the renderer need from the
-system is `plat.h`: `plat_sdl.cpp` for Windows (SDL3), `plat_switch.cpp` for the Switch 2 (libounce, with its own sound mixer).
-`look.cpp` turns the game's camera by exact angles, next to the sticks: `plat_switch.cpp` works them out from the motion sensor and from a
-Joy-Con 2 used as a mouse. The settings are in `port/switch/jc2.ini`; lines with `input:` and `look:` in the log tell what happens.
-In a `JC2_CMD` file, `look 10 -5` turns the view (degrees right and up) and `view` logs its angles.
+    python tools/build.py "C:/GOG Games/Just Cause 2 - Complete Edition" --check
+    python tools/build.py "C:/GOG Games/Just Cause 2 - Complete Edition"
 
-## Graphics
+The first line only looks whether everything is there and says what is missing. The second does all the work; it took about 7 minutes on a fast PC with 16 threads and can take much longer on others. If it stops,
+mend what it names and run it again: it goes on from there. For the Windows version alone add `--pc`; then devkitPro is not needed.
+Your game folder is only read.
 
-`d3d10.cpp` is Direct3D 10 as the game sees it, `gfx.cpp` carries it out with Vulkan, `dxbc.cpp` translates the game's
-compiled shaders to SPIR-V while it runs. The game compiles five small shaders from source, depending on `/msaa`; Windows does that
-itself and leaves them in the user folder as `hlsl_*.dxbc`, other systems need these files (`make_sd.py` collects them).
-Pipelines and the driver's cache are kept in the user folder, so only the first visit to a place prepares graphics programs.
-`pipelines.bin` is good for any GPU: `make_sd.py` merges those in `build/pipelines` to `known.bin` next to `jc2.nro` (`JC2_PIPELINES=<file>` on
-the PC). What play adds is kept in the user folder. `foreseen.bin` holds those that the shaders' names and inputs let it foresee; they are
-used with `JC2_FORESEEN = 1` in `jc2.ini`, as it is by default (`JC2_FORESEEN=<file>` on the PC).
-For finding faults and costs: `JC2_MERGE=0` gives each clear its own pass, `JC2_EXACT=0` uses full barriers between passes, `JC2_ZCULL=0` creates
-depth images as before, and `JC2_PASSES=n` lists every nth frame pass by pass with the GPU's time.
-`D3DX10GetImageInfoFromMemory` gives the same answers as Microsoft's library; the game relies on 16-bit textures being called RGBA8.
+## Play
 
-## Speed
+**Switch 2:** copy the folder `build/sd/switch` to the root of the SD card. Start any installed game while holding **R** to open the homebrew menu with a
+full game's memory, and choose *Just Cause 2*. Controls, motion, mouse, settings and what to do after a crash are in
+[README.txt](port/switch/README.txt), which is also on the card.
 
-On the Switch 2 the size the game draws at follows the GPU's time (`rt_gpu_time` in `main.cpp`, options in `jc2.ini`). To try it on
-the PC: `JC2_ADAPT=1 JC2_GPUSCALE=8` with a `/width` and `/height` in `JC2_ARGS` acts as if the GPU were eight times slower.
-Every 300 frames the log shows the frame time (typical, 95%, 99%, longest), the renderer's CPU time, the GPU's time, and what made frames long.
-Registers of the recompiled code are local variables that are written back only around calls. The city benchmark (up to 9,000 draws a
-frame) takes 3.4 ms a frame on a Ryzen 7 9800X3D with an RTX 5080, without v-sync at 1280x720. While the game shows a loading
-screen it is not held to the display's rate, because it loads a fixed amount per frame.
+**Windows:**
 
-## Test
+    build\win\jc2.exe "C:/GOG Games/Just Cause 2 - Complete Edition" build/user
 
-`tools/lifttest.py` runs sampled game instructions in the Unicorn CPU emulator; `port/tests/lift_test.cpp` checks that
-the translations give the same results:
+**Fewer hitches:** the first visit to a place may stutter while graphics programs are prepared; they are kept for the next time. If you play on Windows
+for a while first and then run `build.py` again, the console gets what was met there in advance.
 
-    python tools/lifttest.py "<game>/JustCause2.exe"
-    sh tools/build_pc.sh build/win/lift_test.exe && build/win/lift_test.exe out/test/cases.bin
+**Updating:** build again and replace `jc2.nro`, `jc2.ini`, `known.bin` and `foreseen.bin` on the card. Leave the folder `user` alone: it has your saves.
 
-For a DLL add its name: `lifttest.py "<game>/fmodex.dll" fmodex` (results in `out/test_fmodex`), then build and run its
-own test program: `build/win/lift_fmodex.exe out/test_fmodex/cases.bin`. `fyl2x` differs from Unicorn
-for the logarithm of a negative number, which has no valid answer. `tools/mmxtest.py` does the same for the MMX instructions.
+## Known limits
 
-The console's code can be tested on ARM64 Linux in an emulator: `sh tools/build_pc.sh ARM=1` in WSL (with `g++-aarch64-linux-gnu`)
-builds it in `~/jc2/build`, `qemu-aarch64` runs it, without a screen, on Mesa's software renderer. That covers everything but `plat_switch.cpp`.
-`sh tools/test_switch.sh` in WSL tests that file's sound, buttons, motion sensor, mouse, docking, waits and file access against stand-ins for
-the system. `LOG=1` shows its log, and single parts can be named.
+- Missions beyond the first, gunfights, most vehicles and the DLC items have not been tried in play.
+- Shadows, ambient occlusion and edge smoothing change with the next start, not when you dock.
+- One of about 35 runs on Windows froze after six minutes. The likely cause is mended, but that is not proven.
 
-`port/tests/dxbc_test.cpp` translates every shader in the given files, for checking with `spirv-val`.
-
-## Not done or known to differ
-
-- C++ exceptions stop the program (no unwinding).
-- x87 math uses 64-bit doubles; MMX registers are separate from x87; `rcpps`/`rsqrtps` are more precise than on a CPU.
-- 3 functions contain overlapping code that discovery could not resolve; 2 `pop es` instructions stop the program.
-- Occlusion queries always answer "visible"; geometry shaders and stream output are missing.
-- Docking while playing changes only the resolution; the other graphics options change with the next start.
-
-## Not proven
-
-On a Switch 2 the game was played for four sessions, docked and handheld, with sound and saving working (27 December 2026). In the third, of
-12 minutes, the buttons by letter, the motion sensor and the Joy-Con 2 mouse worked. Its log shows 60 frames per second on average in play in both
-modes, and 0.2 to 0.3% of the frames took longer than 25 ms; nearly half of those waited for a pipeline that was not in the list. Three builds before
-it ended while loading or in the menu, almost certainly because the motion sensor's code used the register that holds the game's memory. The foreseen
-pipelines cover the shaders of all 49 noticeable waits of that session. With them on, a fourth session of two minutes in handheld mode had no crash
-and no such wait; but the third had none in its first two minutes either, so that they help is still to be shown by a longer one. A start
-that fails leaves out the motion sensor, the mouse and the newer ways of drawing the next time, and then the saved graphics data too.
-On the PC the camera's exact turns were measured on foot, aiming, in freefall and under the parachute, not in vehicles or at mounted guns.
-Rumble, sleep and long sessions are not reported on. Ordinary scenes have a quarter to half as many draws. Missions beyond the first, gunfights, vehicles and
-the DLC items in play are untested as well.
-
-One of about 35 runs on the PC froze after six minutes. The cause is inferred, not seen: the compiler had turned the game's wait loops into
-endless ones. That is mended and long runs since have not frozen, but a fault this rare may have another cause; then the log's list
-of threads will tell.
+More is in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), with how it all works. If something goes wrong, open an issue with `jc2.log`, and for a crash also
+`user/trace.log`. Do not attach the program or any file of the game.
 
 ## Credits
 
-The idea of a static recompilation for the Switch 2 follows [fnvOunce](https://github.com/Bugel/fnvOunce); no code is taken from it. The console version stands on
-libounce and OunceVK (Mesa's NVK), the PC version on SDL3, and both on the Vulkan Memory Allocator. Just Cause 2 belongs to its owners; a copy of your own is needed.
+The idea of a static recompilation for the Switch 2 follows [fnvOunce](https://github.com/Bugel/fnvOunce); no code is taken from it. The console version
+stands on libounce and OunceVK (Mesa's NVK), the Windows version on SDL3, and both on the Vulkan Memory Allocator.
 
 ## License
 
-MIT, see `LICENSE`; `THIRD-PARTY.md` lists what comes from others. Neither gives any rights to the game.
+MIT, see [LICENSE](LICENSE); [THIRD-PARTY.md](THIRD-PARTY.md) lists what comes from others. Neither gives any rights to the game. Just Cause 2 belongs to its owners.
+This project has no connection to them, to Nintendo or to GOG.

@@ -135,7 +135,7 @@ def pipelines(to, game):
             d = plain(bytearray(b[k:k + size]))
             if d:
                 all_[d] = 1
-    more = foreseen(all_, bundle(game / FILES[4])) if all_ else []
+    more = foreseen(all_, bundle(game / FILES[4])) if len(all_) >= 200 else []      # from fewer, met in menus and little play, it would be guesswork
     for name, list_ in ('known.bin', all_), ('foreseen.bin', more):
         d = b''.join(list_)
         (to / name).write_bytes(struct.pack('<3Q', digest(struct.pack('<4I', 0x3243504a, version * 16 + 1, 1, size)), len(d), digest(d)) + d)
