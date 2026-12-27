@@ -25,6 +25,15 @@ int os_mkdir(const char* path);
 bool os_wait(void* word, uint32_t old, int64_t ms);         // sleeps while the 32-bit word is `old`, ms < 0: no limit; false: time is up. May wake up early.
 void os_wake(void* word, bool all);
 
+// For tests: JC2_SHAKE=n disturbs the timing on purpose, so that what depends on luck goes wrong soon. Threads yield or stop for a moment at locks,
+// waits and hand-overs, on Windows also anywhere else. n: how often, 1 a little, 10 much. Set by the program, never before its start.
+extern int os_shaking;
+void os_shake_now();
+inline void os_shake() { if (os_shaking) [[unlikely]] os_shake_now(); }
+void os_shake_start(int much);
+// Where each other thread is: its place in the program and what its stack holds. False where the system does not tell (all but Windows)
+bool os_threads(const std::function<void(uint32_t id, uint64_t at, const uint64_t* stack, size_t n)>& f);
+
 // A small lock: free 0, taken 1, taken with sleepers 2
 inline void os_pause() {
 #ifdef __x86_64__
@@ -35,11 +44,12 @@ inline void os_pause() {
 }
 inline bool os_trylock(uint32_t* w) { uint32_t e = 0; return __atomic_compare_exchange_n(w, &e, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED); }
 inline void os_lock(uint32_t* w) {
+    os_shake();
     if (os_trylock(w)) return;
     for (int k = 0; k < 60; k++) { os_pause(); if (!__atomic_load_n(w, __ATOMIC_RELAXED) && os_trylock(w)) return; }
     while (__atomic_exchange_n(w, 2u, __ATOMIC_ACQUIRE)) os_wait(w, 2, -1);
 }
-inline void os_unlock(uint32_t* w) { if (__atomic_exchange_n(w, 0u, __ATOMIC_SEQ_CST) == 2) os_wake(w, false); }
+inline void os_unlock(uint32_t* w) { os_shake(); if (__atomic_exchange_n(w, 0u, __ATOMIC_SEQ_CST) == 2) os_wake(w, false); }
 struct HostLock { uint32_t w = 0; void lock() { os_lock(&w); } void unlock() { os_unlock(&w); } bool try_lock() { return os_trylock(&w); } };
 int os_cores();
 void os_yield();

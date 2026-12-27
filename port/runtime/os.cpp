@@ -2,6 +2,22 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <pthread.h>
+#include <atomic>
+#include <chrono>
+#include <thread>
+// ---- timing disturbed on purpose, for tests ----
+int os_shaking;
+static uint32_t dice() { static std::atomic<uint32_t> seeds{1}; static thread_local uint32_t x; if (!x) x = seeds++ * 2654435761u ^ (uint32_t)std::chrono::steady_clock::now().time_since_epoch().count() | 1; x ^= x << 13; x ^= x >> 17; return x ^= x << 5; }
+void os_shake_now() {
+    uint32_t r = dice() % 100000, n = os_shaking;
+    if (r < n * 5) std::this_thread::sleep_for(std::chrono::microseconds(500 + dice() % 4000));
+    else if (r < n * 100) { auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(dice() % 60); while (std::chrono::steady_clock::now() < end) os_pause(); }
+    else if (r < n * 1000) os_yield();
+}
+#ifndef _WIN32
+bool os_threads(const std::function<void(uint32_t, uint64_t, const uint64_t*, size_t)>&) { return false; }
+void os_shake_start(int much) { os_shaking = much; }
+#endif
 #ifndef __SWITCH2__                                         // see plat_switch.cpp
 void os_thread(std::function<void()> f, size_t stack) {
     pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, stack); pthread_t t; auto p = new std::function<void()>(std::move(f));
@@ -18,6 +34,7 @@ void os_thread(std::function<void()> f, size_t stack) {
 #include <windows.h>
 #include <string>
 #include <mmsystem.h>
+#include <algorithm>
 static void (*on_crash)(const char*, uint64_t);
 void os_init() {
     setlocale(LC_CTYPE, ".UTF8");                           // file names are UTF-8 everywhere in the runtime
@@ -84,6 +101,30 @@ static DWORD WINAPI prof(void*) {
         Sleep(1);
     }
 }
+static std::vector<std::pair<uint32_t, HANDLE>> all_threads() {         // but the calling one
+    std::vector<std::pair<uint32_t, HANDLE>> r; HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); THREADENTRY32 e{}; e.dwSize = sizeof e;
+    for (BOOL ok = Thread32First(s, &e); ok; ok = Thread32Next(s, &e)) if (e.th32OwnerProcessID == GetCurrentProcessId() && e.th32ThreadID != GetCurrentThreadId())
+        if (HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, 0, e.th32ThreadID)) r.push_back({e.th32ThreadID, h});
+    CloseHandle(s); return r;
+}
+bool os_threads(const std::function<void(uint32_t, uint64_t, const uint64_t*, size_t)>& f) {
+    static uint64_t stack[4096];                            // nothing may be allocated while a thread is stopped: it may hold the heap's lock
+    for (auto& [id, h] : all_threads()) {
+        CONTEXT x; x.ContextFlags = CONTEXT_CONTROL; size_t n = 0; BOOL ok = SuspendThread(h) != ~0u; if (!ok) { CloseHandle(h); continue; }
+        ok = GetThreadContext(h, &x); if (ok) { SIZE_T got = 0; MEMORY_BASIC_INFORMATION i; if (VirtualQuery((void*)x.Rsp, &i, sizeof i)) got = std::min<uint64_t>(sizeof stack, (uint64_t)i.BaseAddress + i.RegionSize - x.Rsp); memcpy(stack, (void*)x.Rsp, got); n = got / 8; }
+        ResumeThread(h); CloseHandle(h); if (ok) f(id, x.Rip, stack, n);
+    }
+    return true;
+}
+static DWORD WINAPI shaker(void*) {                         // stops one thread after another for a moment, wherever it is
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); std::vector<std::pair<uint32_t, HANDLE>> ts; auto listed = GetTickCount64() - 5000;
+    for (;;) {
+        if (GetTickCount64() - listed > 3000) { for (auto& t : ts) CloseHandle(t.second); ts = all_threads(); listed = GetTickCount64(); }
+        if (!ts.empty()) { HANDLE h = ts[dice() % ts.size()].second; if (SuspendThread(h) != ~0u) { uint32_t r = dice() % 200; if (r > 100) Sleep(r == 101 ? 40 : r < 110 ? 5 : 1); else for (uint32_t k = dice() % 4000; k; k--) os_pause(); ResumeThread(h); } }
+        Sleep(std::max(1, 20 / os_shaking));
+    }
+}
+void os_shake_start(int much) { os_shaking = much; if (much > 0) CloseHandle(CreateThread(0, 0, shaker, 0, 0, 0)); }
 void os_profile(const char* path) { prof_path = path; CloseHandle(CreateThread(0, 0, prof, 0, 0, 0)); }
 void* os_map(uint64_t) { return nullptr; }
 int os_cores() { return 4; }

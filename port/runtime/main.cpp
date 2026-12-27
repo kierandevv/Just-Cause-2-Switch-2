@@ -51,19 +51,30 @@ static const char* class_of(uint32_t p) {
     uint32_t v = rd(p), col = v >= IMAGE + 0x993000 && v < IMAGE + 0xc5f000 ? rd(v - 4) : 0, ti = col ? rd(col + 12) : 0;
     return ti && rd(ti + 8) == 0x56413f2e ? cs(ti + 8) : nullptr;                    // ".?AV"
 }
+static uint32_t guest_of(uint64_t at) {                         // the game's function that a place in the program belongs to, 0: none
+    static const auto fns = [] { std::vector<std::pair<uint64_t, uint32_t>> v; for (uint32_t a = 0; a < 0x1000000; a++) if (fn_at[a]) v.push_back({(uint64_t)to_fn(fn_at[a]), a}); std::sort(v.begin(), v.end()); return v; }();
+    auto f = std::upper_bound(fns.begin(), fns.end(), std::pair<uint64_t, uint32_t>{at, ~0u}); if (f == fns.begin()) return 0; --f;      // functions of one kind lie together; what is far past a start is host code
+    return at - f->first < 0x20000 ? f->second : 0;
+}
 // The game functions the calling thread is in, innermost first
 void rt_where() {
-    static std::vector<std::pair<uint64_t, uint32_t>> fns; void* at[120]; int n = os_backtrace(at, 120); static std::mutex m; std::lock_guard l(m);
-    if (fns.empty()) { for (uint32_t a = 0; a < 0x1000000; a++) if (fn_at[a]) fns.push_back({(uint64_t)to_fn(fn_at[a]), a}); std::sort(fns.begin(), fns.end()); }
+    void* at[120]; int n = os_backtrace(at, 120);
     std::string t = "in:"; int k = 0;
-    for (int i = 0; i < n && k < 40; i++) {                   // functions of one kind lie together; what is far past a start is host code
-        auto f = std::upper_bound(fns.begin(), fns.end(), std::pair<uint64_t, uint32_t>{(uint64_t)at[i], ~0u}); if (f == fns.begin()) continue; --f;
-        if ((uint64_t)at[i] - f->first < 0x20000) { char b[16]; snprintf(b, 16, " %x", f->second); t += b; k++; }
-    }
+    for (int i = 0; i < n && k < 40; i++) if (uint32_t f = guest_of((uint64_t)at[i])) { char b[16]; snprintf(b, 16, " %x", f); t += b; k++; }
     rt_log("%s", t.c_str());
 }
 // If no picture has come for 20 seconds, the log gets what each of the game's threads is in: the return addresses on their stacks.
 // Threads inside the game's own code have not saved their registers for a while, so theirs may be out of date.
+// On Windows it also gets where each thread is in the program itself, which is right at any time: "f_..." are the game's functions, "+..." is host code.
+struct Mark { std::atomic<const char*> at; std::atomic<uint32_t> n, times; }; static Mark marks[64]; static std::atomic<uint32_t> marks_n;
+static std::string host_place(uint64_t a) { char b[32]; if (uint32_t f = guest_of(a)) snprintf(b, 32, " f_%x", f); else snprintf(b, 32, " +%llx", (unsigned long long)(a - (uint64_t)jc2_dispatch)); return b; }
+static void tell_threads() {
+    for (uint32_t k = 0, n = std::min<uint32_t>(marks_n, 64); k < n; k++) if (const char* w = marks[k].at) rt_log("  runtime: %s %u, %u times", w, marks[k].n.load(), marks[k].times.load());
+    os_threads([](uint32_t id, uint64_t at, const uint64_t* st, size_t n) {
+        std::string t = host_place(at); int k = 0; for (size_t i = 0; i < n && k < 12; i++) if (uint64_t v = st[i]; guest_of(v) && (*(uint8_t*)(v - 5) == 0xe8 || *(uint8_t*)(v - 2) == 0xff || *(uint8_t*)(v - 3) == 0xff)) t += host_place(v), k++;
+        if (k || guest_of(at)) rt_log("  system's thread %u:%s", id, t.c_str());
+    });
+}
 static std::vector<Thread*> threads; static std::mutex threads_m; static std::atomic<int64_t> alive_at;
 static int64_t seconds() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static std::string stack_of(const Cpu& s, uint32_t top, int most) {
@@ -76,19 +87,29 @@ static std::string stack_of(const Cpu& s, uint32_t top, int most) {
 }
 void rt_alive() { alive_at = seconds(); }
 void rt_first_picture() { if (!drawn.exchange(true)) rt_log("first picture"); }
+// JC2_WAITS=1, for tests: which of the game's wait loops really had to wait, how often and how long (jc2_spin)
+struct Wait { std::atomic<uint64_t> at, looks, longest; std::atomic<uint32_t> times; }; static Wait waits[256]; static bool count_waits;
+static uint64_t micros() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+static void note_wait(uint64_t from) {
+    static thread_local uint64_t last_from, last, began; static thread_local Wait* w; uint64_t t = micros();
+    if (from != last_from || t - last > 200) { last_from = from; began = t; for (uint32_t k = 0; k < 256; k++) { uint64_t e = 0; if (waits[k].at.compare_exchange_strong(e, from) || e == from) { w = &waits[k]; break; } } if (w) w->times++; }
+    last = t; if (!w) return; w->looks++; uint64_t d = t - began, m = w->longest; while (d > m && !w->longest.compare_exchange_weak(m, d)) {}
+}
+static void tell_waits() { for (Wait& w : waits) if (uint64_t a = w.at) rt_log("  waits:%s +%llx: %u times, %llu looks, %.3f ms at most", host_place(a).c_str(), (unsigned long long)(a - (uint64_t)to_fn(fn_at[guest_of(a)])), w.times.load(), (unsigned long long)w.looks, w.longest / 1000.); }
 static void watch() {
     rt_alive(); rt_thread([] {
-        for (int told = 0; told < 3;) {
-            std::this_thread::sleep_for(std::chrono::seconds(5)); int64_t n = seconds() - alive_at; if (n < 20 || (n > 40 && told)) continue;
+        for (int told = 0, round = 0; told < 3;) {
+            std::this_thread::sleep_for(std::chrono::seconds(5)); if (count_waits && ++round % 12 == 0) rt_log("waits so far"), tell_waits();
+            int64_t n = seconds() - alive_at; if (n < 20 || (n > 40 && told)) continue;
             told++; rt_log("no picture for %d seconds; the threads are in:", (int)n); std::lock_guard l(threads_m);
             for (Thread* t : threads) if (uint32_t top = ld<uint32_t>(t->cpu.fs_base + 4)) rt_log("  thread %u: eax=%x ecx=%x esi=%x edi=%x,%s", t->tid, t->cpu.eax, t->cpu.ecx, t->cpu.esi, t->cpu.edi, stack_of(t->cpu, top, 14).c_str());
+            tell_threads(); tell_waits();
         }
     });
 }
 // The recorder (JC2_RECORD): every few milliseconds what all threads are in goes to a file of 128 blocks, the oldest of which is replaced. The
 // Switch 2 can end a program that faults without telling it, so that the log just stops; tools/trace.py shows the last blocks.
 static std::atomic<bool> recording{true};
-struct Mark { std::atomic<const char*> at; std::atomic<uint32_t> n, times; }; static Mark marks[64]; static std::atomic<uint32_t> marks_n;
 void rt_mark(const char* what, uint32_t n) {
     static thread_local Mark* mine; if (!mine) mine = &marks[std::min(marks_n++, 63u)];
     mine->n.store(n, std::memory_order_relaxed); mine->at.store(what, std::memory_order_relaxed); mine->times.fetch_add(1, std::memory_order_relaxed);
@@ -180,6 +201,7 @@ uint32_t rt_data(const std::string& given) {
 bool rt_starting = true;                                      // the DLLs are still being started
 
 void jc2_spin() {                                             // the other thread may need this core
+    os_shake(); if (count_waits) [[unlikely]] note_wait((uint64_t)__builtin_return_address(0));
     static thread_local uint32_t n; static thread_local std::chrono::steady_clock::time_point last; if (++n % 64) return os_pause();
     auto now = std::chrono::steady_clock::now(); if (now - last > std::chrono::milliseconds(1)) n = 0;                  // a new wait
     last = now; if (n < 4096) os_yield(); else std::this_thread::sleep_for(std::chrono::microseconds(50));
@@ -378,6 +400,8 @@ static int game() {
     rt_log("loaded; %d of %d imports implemented", total - missing, total);
     self = rt_new_thread(0x800000); Cpu& s = self->cpu;
     for (auto& m : start) if (!rt_call(s, m.second, {m.first, 1, 0})) return fprintf(stderr, "a DLL failed to start\n"), 2;       // DllMain(attach)
+    if (const char* e = getenv("JC2_WAITS")) count_waits = atoi(e);
+    if (const char* e = getenv("JC2_SHAKE"); e && atoi(e) > 0) os_shake_start(atoi(e)), rt_log("timing is disturbed on purpose, %d", atoi(e));
     rt_starting = false; watch(); if (const char* e = getenv("JC2_RECORD"); e && atoi(e)) record(rt_user + "/trace.log");
     push(s, 0xfd000000);
     jc2_dispatch(s, entry);

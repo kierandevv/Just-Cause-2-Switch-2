@@ -59,6 +59,7 @@ static void changed(Obj& o) {                                  // with m held: h
 }
 static uint32_t wait(const uint32_t* hs, uint32_t n, bool all, uint32_t ms) {
     P os[64]; if (n > 64) return fail(87), ~0u;
+    os_shake();
     Waiter w{os, n, self->tid, all}; m.lock();
     for (uint32_t k = 0; k < n; k++) { P* p = slot(hs[k]); if (!p) { m.unlock(); return fail(6), ~0u; } os[k] = *p; }
     if (w.test() || !ms) { m.unlock(); return w.r; }
@@ -73,8 +74,8 @@ static uint32_t wait(const uint32_t* hs, uint32_t n, bool all, uint32_t ms) {
     }
     std::lock_guard l(m); if (!w.done) w.leave(); return w.r;
 }
-F(SetEvent) { std::lock_guard l(m); P* p = slot(ARG(0)); if (p) (*p)->count = 1, changed(**p); RET(1, p != nullptr); }
-F(ResetEvent) { std::lock_guard l(m); P* p = slot(ARG(0)); if (p) (*p)->count = 0; RET(1, p != nullptr); }
+F(SetEvent) { os_shake(); std::lock_guard l(m); P* p = slot(ARG(0)); if (p) (*p)->count = 1, changed(**p); RET(1, p != nullptr); }
+F(ResetEvent) { os_shake(); std::lock_guard l(m); P* p = slot(ARG(0)); if (p) (*p)->count = 0; RET(1, p != nullptr); }
 F(ReleaseSemaphore) { std::lock_guard l(m); P* p = slot(ARG(0)); if (!p || (*p)->count + (int)ARG(1) > (*p)->max) RET(3, 0); if (ARG(2)) sto<int>(ARG(2), (*p)->count); (*p)->count += ARG(1); changed(**p); RET(3, 1); }
 F(ReleaseMutex) { std::lock_guard l(m); P* p = slot(ARG(0)); if (!p || (*p)->owner != self->tid) RET(1, 0); if (!--(*p)->count) (*p)->owner = 0, changed(**p); RET(1, 1); }
 F(CloseHandle) { P o; std::lock_guard l(m); P* p = slot(ARG(0)); if (p) o = std::move(*p), *p = nullptr, free_h.push_back(ARG(0)); RET(1, p != nullptr); }
@@ -97,7 +98,7 @@ F(DeleteCS) { RET(1, 0); }
 
 // ---- threads ----
 static void run(P o) {
-    self = o->t; Cpu& c = self->cpu;
+    os_shake(); self = o->t; Cpu& c = self->cpu;
     for (uint32_t v : {o->param, 0xfd000000u}) c.esp -= 4, sto<uint32_t>(c.esp, v); jc2_dispatch(c, o->start); uint32_t r = c.eax;      // the stack is not checked: one of the game's thread functions leaves its argument there
     std::lock_guard l(m); o->code = r; changed(*o);
 }
@@ -120,8 +121,8 @@ struct Apc { uint32_t fn, err, n, ov; };
 static thread_local std::vector<Apc> apcs;                    // completed ReadFileEx calls, delivered in an alertable wait
 static bool deliver(Cpu& s) { auto q = std::move(apcs); apcs.clear(); for (auto& a : q) rt_call(s, a.fn, {a.err, a.n, a.ov}); return !q.empty(); }
 F(SleepEx_) { uint32_t n = ARG(0); if (ARG(1) && deliver(s)) RET(2, 192); std::this_thread::sleep_for(std::chrono::milliseconds(n)); RET(2, 0); }
-F(IInc) { RET(1, axadd<uint32_t>(ARG(0), 1) + 1); } F(IDec) { RET(1, axadd<uint32_t>(ARG(0), ~0u) - 1); } F(IXchg) { RET(2, axchg<uint32_t>(ARG(0), ARG(1))); }
-F(IAdd) { RET(2, axadd<uint32_t>(ARG(0), ARG(1))); } F(ICas) { RET(3, acas<uint32_t>(ARG(0), ARG(2), ARG(1))); }
+F(IInc) { os_shake(); RET(1, axadd<uint32_t>(ARG(0), 1) + 1); } F(IDec) { os_shake(); RET(1, axadd<uint32_t>(ARG(0), ~0u) - 1); } F(IXchg) { os_shake(); RET(2, axchg<uint32_t>(ARG(0), ARG(1))); }
+F(IAdd) { os_shake(); RET(2, axadd<uint32_t>(ARG(0), ARG(1))); } F(ICas) { os_shake(); RET(3, acas<uint32_t>(ARG(0), ARG(2), ARG(1))); }
 
 // ---- files ----
 static int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
