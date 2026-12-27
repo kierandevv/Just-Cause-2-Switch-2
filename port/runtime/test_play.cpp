@@ -76,7 +76,7 @@ static uint32_t riding() { uint32_t p = player(), r = rico(); return r && u(r + 
 // tour PREFIX [part parts]: makes each vehicle type whose name has this in it, enters it, drives or flies it, leaves it, removes it, with pictures
 static std::deque<std::string> tour; static int phase, tries; static uint64_t when; static float home[3], from[3]; static std::string shot;
 static void tour_types(const char* prefix, int part, int parts) {
-    static const char* const dlc[] = {"v999_", "v073_dlc", "v458_", "v027_dlc", "v105_", "tuktuk_dlc", "icecreamdlc"}; int n, k = 0; uint32_t a = types(n); bool fresh = tour.empty();
+    static const char* const dlc[] = {"v999_", "v073_dlc", "v458_", "v027_dlc", "tuktuk_dlc", "icecreamdlc"}; int n, k = 0; uint32_t a = types(n); bool fresh = tour.empty();
     for (int j = 0; j < n; j++) { std::string t = sstr(a + 0x28 * j + 12); if (t.find(prefix) == t.npos) continue; bool skip = false; for (auto d : dlc) skip |= t.find(d) != t.npos; if (!skip && k++ % parts == part) tour.push_back(t); }
     if (fresh) memcpy(home, G(rico() + MATRIX + 48), 12), phase = 0, when = 0;
 }
