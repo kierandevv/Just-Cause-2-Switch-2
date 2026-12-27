@@ -115,7 +115,7 @@ static void record(const std::string& file) {
 }
 // Starts that ended before two minutes of play are counted. Each further start leaves out one suspect, so that a few of them tell what is at fault.
 static std::string starts_file; static int starts_all, starts_bad, starts_less; static std::string starts_proven = "-";      // starts_less: what is left out, see main; starts_proven: the build that last ran well
-static const char* const BUILD = __TIME__; static const int STARTS = 6;      // STARTS: raised when what is left out changes, which begins afresh
+static const char* const BUILD = __TIME__; static const int STARTS = atoi(BUILD) * 10000 + atoi(BUILD + 3) * 100 + atoi(BUILD + 6);      // STARTS: another build begins afresh, with nothing left out
 static void starts_save() { if (FILE* f = starts_file.empty() ? nullptr : fopen(starts_file.c_str(), "w")) { fprintf(f, "%d %d %d %d %s\n", starts_all, starts_bad, STARTS, starts_less, starts_proven.c_str()); fflush(f);
 #ifdef __SWITCH2__
     fsync(fileno(f));

@@ -26,7 +26,15 @@ static float turn_x, turn_y, stick_x, stick_y, done_y, lead; static bool taken; 
 static std::atomic<bool> asked;
 
 // The camera only works while the game is in play, so an old answer means a menu, the map or loading
-int win_play() { return ready && ld<int>(STATE) == 3 && plat_ms() - seen < 300 ? play.load() : PLAY_NO; }
+// Called from the platform's code, so it does not count on the register that holds the game's memory (cpu.h): on the console that held something else there once, and the game ended
+static int state() {
+#ifdef __aarch64__
+    return *(volatile int*)(jc2_mem_at + STATE);
+#else
+    return ld<int>(STATE);
+#endif
+}
+int win_play() { return ready && state() == 3 && plat_ms() - seen < 300 ? play.load() : PLAY_NO; }
 void win_look(float x, float y) {
     if (!isfinite(x) || !isfinite(y) || win_play() == PLAY_NO) return;
     std::lock_guard l(m); want_x += x; want_y += y; steps++;
