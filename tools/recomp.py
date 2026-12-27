@@ -256,6 +256,10 @@ def waits(ins, succ, frame):
             if ok and look and not at & changed and 'esp' not in at and not (frame and 'ebp' in at):
                 ends.add((a, t))
                 reads |= look
+    flag = {(o.size, i.op_str[i.op_str.index('['):].split(']')[0]) for i in map(ins.get, reads) for o in i.operands if o.type == X.X86_OP_MEM}
+    for a, i in ins.items():                           # who finds the flag set already, before the loop, must see what came before it too
+        if any(o.type == X.X86_OP_MEM and o.access & 1 and (o.size, i.op_str[i.op_str.index('['):].split(']')[0]) in flag for o in i.operands):
+            reads.add(a)
     return ends, reads
 
 
