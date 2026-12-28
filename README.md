@@ -100,7 +100,7 @@ the first hours.
 
 ## New in v1.1
 
-Tested on Windows, not yet on the console:
+Played on a Switch 2, where it works well; the single changes were tested on Windows:
 
 - All graphics options (shadows, ambient occlusion, edge smoothing and the rest) change when you dock or undock, not with the next start.
 - Bought DLC parachutes and thrusters are kept after a restart. Ones lost before have to be bought again.
