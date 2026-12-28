@@ -122,8 +122,8 @@ pipelines cover the shaders of all 49 noticeable waits of that session. With the
 and no such wait; but the third had none in its first two minutes either, so that they help is still to be shown by a longer one. A start
 that fails leaves out the motion sensor, the mouse and the newer ways of drawing the next time, and then the saved graphics data too.
 On the PC the camera's exact turns were measured on foot, aiming, in freefall and under the parachute, not in vehicles or at mounted guns.
-That all graphics options follow docking was tested on the PC only. Rumble, sleep and long sessions are not reported on. Ordinary scenes have a quarter to half as many draws. Missions beyond the first, gunfights,
-vehicles and the DLC items are untested on the console.
+With v1.1 (28 December 2026) docking with all graphics options and thrusters kept after a restart worked on the console, as its player reports. Rumble, sleep and long sessions are not reported on. Ordinary scenes have a quarter to half as many draws. Missions beyond the first, gunfights,
+vehicles and the other DLC items are not reported on from the console.
 
 By script on the PC, about 100 runs without a stop or crash: all 7 agency missions, 11 faction missions, 9 tasks and all 9 strongholds reach their end and pay
 out (the script completed the objectives with the game's own events), one race was finished, every vehicle type but two was entered (the jumbo

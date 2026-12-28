@@ -100,7 +100,7 @@ the first hours.
 
 ## New in v1.1
 
-Played on a Switch 2, where it works well; the single changes were tested on Windows:
+Played on a Switch 2, where it works well; docking and the bought thrusters were tried there too:
 
 - All graphics options (shadows, ambient occlusion, edge smoothing and the rest) change when you dock or undock, not with the next start.
 - Bought DLC parachutes and thrusters are kept after a restart. Ones lost before have to be bought again.
@@ -111,8 +111,7 @@ Played on a Switch 2, where it works well; the single changes were tested on Win
 
 ## Known limits
 
-- Later missions, gunfights, vehicles and the DLC items were gone through by script on Windows, not by hand and not on the console. Most races were only started.
-- That shadows and the other options change on docking was tested on Windows only.
+- Later missions, gunfights, vehicles and the DLC items were gone through by script on Windows; on the console only the DLC thrusters are confirmed. Most races were only started.
 - One of about 35 runs on Windows froze after six minutes. A fault that causes such a freeze was found, reproduced and fixed; that it was the cause of that run is likely, not proven.
 - DLC items unlock in the black market with the first chaos you cause, as in the original game.
 
