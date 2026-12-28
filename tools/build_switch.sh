@@ -22,4 +22,4 @@ export DEVKITPRO
 $MAKE -f port/Makefile SWITCH=1 DKP="$DKP" B="$B" -j"${JOBS:-10}" "$@" || exit
 [ $# -gt 0 ] && exit
 T="$DEVKITPRO/tools/bin"
-"$T/nacptool" --create "Just Cause 2" "kierandev" "1.0" "$B/jc2.nacp" && "$T/elf2nro" "$B/jc2.elf" "$B/jc2.nro" --icon="$DEVKITPRO/libounce/default_icon.jpg" --nacp="$B/jc2.nacp" && ls -l "$B/jc2.nro"
+"$T/nacptool" --create "Just Cause 2" "kierandev" "1.1" "$B/jc2.nacp" && "$T/elf2nro" "$B/jc2.elf" "$B/jc2.nro" --icon="$DEVKITPRO/libounce/default_icon.jpg" --nacp="$B/jc2.nacp" && ls -l "$B/jc2.nro"

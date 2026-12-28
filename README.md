@@ -70,8 +70,8 @@ builds nothing.
 
 ## Build
 
-Clone this repository, or choose *Code* and *Download ZIP* above, into a folder without spaces in its path. That is newer than the release
-[v1](https://github.com/kierandevv/Just-Cause-2-Switch-2/releases/tag/v1): see [Changes since v1](#changes-since-v1). In that folder:
+Download the source of the [latest release](https://github.com/kierandevv/Just-Cause-2-Switch-2/releases/latest) or clone this repository, into a folder without
+spaces in its path. In that folder:
 
     python tools/build.py "C:/GOG Games/Just Cause 2 - Complete Edition" --check
     python tools/build.py "C:/GOG Games/Just Cause 2 - Complete Edition"
@@ -98,7 +98,7 @@ the first hours.
 
 **Updating:** build again and replace `jc2.nro`, `jc2.ini`, `known.bin` and `foreseen.bin` on the card. Leave the folder `user` alone: it has your saves.
 
-## Changes since v1
+## New in v1.1
 
 Tested on Windows, not yet on the console:
 
