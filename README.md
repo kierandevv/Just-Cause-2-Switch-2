@@ -21,18 +21,38 @@ not tested. See [known limits](#known-limits).
 
 - **The game:** *Just Cause 2 - Complete Edition* from **GOG**. Other versions do not work, see [Which version of the game](#which-version-of-the-game).
 - **For the console:** a Switch 2 that can already run homebrew, and about 6 GB free on its SD card. How to get there is not covered here.
-- **A Windows PC** with a graphics card for Vulkan 1.3 and about 9 GB free, and on it:
-  1. [Git for Windows](https://git-scm.com/) and [Python](https://www.python.org/) 3.9 or newer, then:
+- **A computer to build it on**, with Windows or Linux and about 9 GB free. The version for playing on a PC is for Windows only.
 
-         python -m pip install capstone pillow
+### On Windows
 
-  2. [MSYS2](https://www.msys2.org/) in its usual place, `C:\msys64`. In its *UCRT64* window:
+A graphics card for Vulkan 1.3, and:
 
-         pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,make,pkgconf,sdl3,vulkan-headers,vulkan-memory-allocator,spirv-headers}
+1. [Git for Windows](https://git-scm.com/) and [Python](https://www.python.org/) 3.9 or newer, then:
 
-  3. Only for the console: [devkitPro](https://devkitpro.org/wiki/Getting_Started) in `C:\devkitPro` with *Switch development*, and then the packages for
-     the Switch 2 (libounce and OunceVK) from [ounce-devkit](https://github.com/ouncebrew/ounce-devkit): download it, open devkitPro's MSYS2 window
-     (`C:\devkitPro\msys2\msys2_shell.bat`), go to its folder and enter `sh install.sh`.
+       python -m pip install capstone pillow unicorn
+
+2. [MSYS2](https://www.msys2.org/) in its usual place, `C:\msys64`. In its *UCRT64* window:
+
+       pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,make,pkgconf,sdl3,vulkan-headers,vulkan-memory-allocator,spirv-headers}
+
+3. Only for the console: [devkitPro](https://devkitpro.org/wiki/Getting_Started) in `C:\devkitPro` with *Switch development*, and then the packages for
+   the Switch 2 (libounce and OunceVK) from [ounce-devkit](https://github.com/ouncebrew/ounce-devkit): download it, open devkitPro's MSYS2 window
+   (`C:\devkitPro\msys2\msys2_shell.bat`), go to its folder and enter `sh install.sh`.
+
+### On Linux
+
+This builds the folder for the Switch 2's SD card. It needs no graphics card. On Ubuntu or Debian (other systems have the same under similar names):
+
+1. Python with its packages in a folder of their own, make, and two libraries:
+
+       sudo apt install git make python3-venv libvulkan-memory-allocator-dev spirv-headers
+       python3 -m venv ~/jc2-python
+       . ~/jc2-python/bin/activate
+       pip install capstone pillow unicorn
+
+2. [devkitPro pacman](https://devkitpro.org/wiki/devkitPro_pacman), with it `sudo dkp-pacman -S switch-dev`, and then the packages for the Switch 2 from
+   [ounce-devkit](https://github.com/ouncebrew/ounce-devkit): download it, and enter `sh install.sh` in its folder.
+3. The game's folder as GOG's installer leaves it on Windows, copied over or installed with Wine.
 
 ## Which version of the game
 
@@ -56,6 +76,8 @@ Clone this repository, or choose *Code* and *Download ZIP* above, into a folder 
     python tools/build.py "C:/GOG Games/Just Cause 2 - Complete Edition" --check
     python tools/build.py "C:/GOG Games/Just Cause 2 - Complete Edition"
 
+On Linux it is the same with `python` from the folder made above (`. ~/jc2-python/bin/activate`) and your own path to the game.
+
 The first line only looks whether everything is there and says what is missing. The second does all the work; it took about 7 minutes on a fast PC with 16 threads and can take much longer on others. If it stops,
 mend what it names and run it again: it goes on from there. For the Windows version alone add `--pc`; then devkitPro is not needed.
 Your game folder is only read.
@@ -71,7 +93,8 @@ full game's memory, and choose *Just Cause 2*. Controls, motion, mouse, settings
     build\win\jc2.exe "C:/GOG Games/Just Cause 2 - Complete Edition" build/user
 
 **Fewer hitches:** the first visit to a place may stutter while graphics programs are prepared; they are kept for the next time. If you play on Windows
-for a while first and then run `build.py` again, the console gets what was met there in advance.
+for a while first and then run `build.py` again, the console gets what was met there in advance. On Linux there is no such shortcut: expect more hitches in
+the first hours.
 
 **Updating:** build again and replace `jc2.nro`, `jc2.ini`, `known.bin` and `foreseen.bin` on the card. Leave the folder `user` alone: it has your saves.
 
@@ -82,6 +105,8 @@ Tested on Windows, not yet on the console:
 - All graphics options (shadows, ambient occlusion, edge smoothing and the rest) change when you dock or undock, not with the next start.
 - Bought DLC parachutes and thrusters are kept after a restart. Ones lost before have to be bought again.
 - A fault that could freeze the game is fixed.
+- The Switch 2 version can be built on Linux. What was built there has not been run on a console yet.
+- Python's package `unicorn` is needed as well; the guide of v1 did not say so.
 - `/aniso` in `jc2.ini` goes to 6; the 7 of v1 was refused by the game. Take the new `jc2.ini` along when you update.
 
 ## Known limits

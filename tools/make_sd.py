@@ -3,9 +3,9 @@
 
     python tools/make_sd.py "<game>"
 
-Needs build/switch/jc2.nro (tools/build_switch.sh) and build/win/jc2.exe (tools/build_pc.sh): the game compiles a few shaders while
+Needs build/switch/jc2.nro (tools/build_switch.sh) and, on Windows, build/win/jc2.exe (tools/build_pc.sh): the game compiles a few shaders while
 it starts, one for each level of edge smoothing, and the console has no compiler for them. The PC version is started, hidden, once
-for each level to collect them in build/hlsl. Lists of pipelines (user/pipelines.bin of PC runs) put into build/pipelines are merged
+for each level to collect them in build/hlsl; elsewhere tools/startshaders.py makes them. Lists of pipelines (user/pipelines.bin of PC runs) put into build/pipelines are merged
 and go along, with those that the names and inputs of the game's shaders let one foresee, so that the console can prepare them in advance instead of stopping for each one when it first shows up. Everything taken from the game comes from your own copy; keep the result to yourself."""
 import io, os, re, shutil, struct, subprocess, sys, time
 from pathlib import Path
@@ -28,6 +28,10 @@ def shaders(game):
     d = ROOT / 'build/hlsl'
     d.mkdir(parents=True, exist_ok=True)
     have = lambda: {p.name: p for p in d.glob('hlsl_*.dxbc')}
+    if os.name != 'nt' and len(have()) < 5:
+        import startshaders
+        for name, code in startshaders.make(game / FILES[0]).items():
+            (d / name).write_bytes(code)
     for msaa in (1, 2, 4, 8) if len(have()) < 5 else ():
         p = subprocess.Popen([ROOT / 'build/win/jc2.exe', game, d], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              env=dict(os.environ, JC2_HIDDEN='1', JC2_ARGS='/msaa=%d' % msaa))

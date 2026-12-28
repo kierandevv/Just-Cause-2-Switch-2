@@ -14,9 +14,10 @@ How it works, how to test it and what is known not to be right. Building in one 
     sh tools/build_pc.sh                                 # compile                 -> build/win/jc2.exe
     build/win/jc2.exe "<game>" build/user                # add -trace to log every system call (slow)
 
-The same script builds the Linux version when run in WSL. What differs between systems is in `port/runtime/os.cpp`.
+`build_pc.sh` builds a Linux version when run there or in WSL, for tests only: it has no window and no sound. What differs between systems is in `port/runtime/os.cpp`.
 
-Then for the Switch 2, with devkitPro's devkitA64 and the ouncebrew packages libounce and ouncevk:
+Then for the Switch 2, on Windows or Linux, with devkitPro's devkitA64 and the ouncebrew packages libounce and ouncevk (`DEVKITPRO`: where they are, `INC` on
+Linux: where the two header-only libraries are):
 
     sh tools/build_switch.sh                             # -> build/switch/jc2.nro
     python tools/make_sd.py "<game>"                     # -> build/sd/switch: copy this folder to the SD card
@@ -59,7 +60,8 @@ In a `JC2_CMD` file, `look 10 -5` turns the view (degrees right and up) and `vie
 
 `d3d10.cpp` is Direct3D 10 as the game sees it, `gfx.cpp` carries it out with Vulkan, `dxbc.cpp` translates the game's
 compiled shaders to SPIR-V while it runs. The game compiles five small shaders from source, depending on `/msaa`; Windows does that
-itself and leaves them in the user folder as `hlsl_*.dxbc`, other systems need these files (`make_sd.py` collects them).
+itself and leaves them in the user folder as `hlsl_*.dxbc`, other systems need these files (`make_sd.py` collects them on
+Windows; on Linux `startshaders.py` writes its own, which gave the same results as the game's for 5000 random inputs each).
 Pipelines and the driver's cache are kept in the user folder, so only the first visit to a place prepares graphics programs.
 `pipelines.bin` is good for any GPU: `make_sd.py` merges those in `build/pipelines` to `known.bin` next to `jc2.nro` (`JC2_PIPELINES=<file>` on
 the PC). What play adds is kept in the user folder. `foreseen.bin` holds those that the shaders' names and inputs let it foresee; they are
